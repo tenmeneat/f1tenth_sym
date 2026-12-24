@@ -8,7 +8,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 OVERRIDES = {'host': str, 'port': int, 'web_dir': str, 'pose_topic': str, 'scan_topic': str,
-             'drive_topic': str, 'map_topic': str, 'base_frame': str}
+             'drive_topic': str, 'map_topic': str, 'base_frame': str, 'pose_frame': str,
+             'odom_topic': str, 'command_topic': str}
 
 
 def start(context):

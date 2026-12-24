@@ -48,11 +48,18 @@ py = height - (y - origin[1]) / resolution
   "scan":{"car":"ego_racecar","pose":[-6.2,0.1,0.0],"angle_min":-2.356194,"angle_increment":0.00436741,"ranges_mm":[1234,null]}
 }
 ```
-- `age`: 관전 모드에서만 `{"pose":0.02,"scan":0.03,"command":0.01}`. 마지막 수신 후 지난 시간(초)이고 한 번도 못 받았으면 `null`. 값이 커지면 신호가 끊긴 것이니 화면에 표시한다. 끊겨도 나머지 필드는 마지막 값 그대로 온다
-- 관전 모드에서 `steer`, `slip`, `collision`은 항상 `null`. `pose`, `speed`, `yaw_rate`, `scan`, `command`의 값도 아직 못 받았으면 `null`
+- `age`: 관전 모드에서만 `{"pose":0.02,"odom":0.01,"scan":0.03,"command":0.01,"drive":0.01,"joystick":null,"vesc":0.02}`. 마지막 수신 후 지난 시간(초)이고 한 번도 못 받았으면 `null`. 값이 커지면 신호가 끊긴 것이니 화면에 표시한다
+- 관전 모드에서 일부 토픽만 0.5초 넘게 끊기면 그 토픽의 값은 `null`이 된다. `pose`만 마지막 위치를 유지한다. 전부 멈추면(rosbag 일시정지) 마지막 값이 그대로 남는다
+- 관전 모드의 값은 차가 보낸 것만 쓴다
+  - `pose`: 위치 추정 결과를 `base_link`로 옮긴 것
+  - `speed`: `/odom`. `/odom`을 받은 적이 없을 때만 위치 토픽의 속도
+  - `yaw_rate`: 추정 위치의 방향이 0.2초 동안 변한 양. `/odom`의 값은 조향 명령으로 계산한 것이라 쓰지 않는다
+  - `steer`, `slip`, `collision`: 재는 센서가 없어 항상 `null`
+- `command.applied`: 관전 모드에서만. `true`면 `/ackermann_cmd`, 즉 차에 실제로 들어간 명령이고, `false`면 `/drive`만 보여서 차에 들어갔는지 알 수 없다
+- `vesc`: 관전 모드에서만 `{"voltage":11.8,"fault":0}`. `fault`는 VESC 오류 코드이고 0이 정상. `vesc_msgs`가 설치되지 않았거나 신호가 없으면 `null`
 - `time`: 시뮬 시간. 관전 모드에서는 처음 받은 위치 메시지부터 흐른 시간. 일시정지 중에는 멈춘다. 랩타임도 이 시간 기준이다
 - `cars[0]`이 ego, 이어서 `opp_racecar`, `opp_racecar2`, ... 순서
-- `speed`, `steer`는 실제 값이고 `command`는 목표값. `source`는 `"drive"`(알고리즘), `"teleop"`(키보드), 아직 명령이 없으면 `null`
+- `speed`, `steer`는 실제 값이고 `command`는 목표값. `source`는 `"drive"`(알고리즘), `"teleop"`(키보드), `"joystick"`(관전 모드에서 조이스틱이 `/drive`를 막고 있음), 아직 명령이 없으면 `null`
 - `slip`: 차체 미끄럼각. 진행 방향은 `yaw + slip`
 - `collision`: 순간값. 누적 기록은 `laps`에 있다
 - `lap.current`: 출발선을 아직 안 지났으면 `null`

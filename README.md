@@ -46,7 +46,10 @@ ros2 launch f1tenth_sym watch.launch.py
 관전 모드는 듣기만 한다. 차를 움직이거나 멈추는 기능은 없다.
 
 - 보는 PC의 `ROS_DOMAIN_ID`와 `RMW_IMPLEMENTATION`을 차와 똑같이 맞춘다
-- 구독: `/pf/pose/odom`(위치), `/scan`, `/drive`, `/map`, `/tf_static`. 이름이 다르면 `pose_topic`, `scan_topic`, `drive_topic`, `map_topic` 인자로 바꾼다. 나머지는 [config/watch.yaml](config/watch.yaml)
+- 구독: `/pf/pose/odom`(위치), `/odom`(실제 속도), `/scan`, `/ackermann_cmd`(차에 들어간 명령), `/drive`, `/teleop`, `/sensors/core`(배터리, 모터 오류), `/map`, `/tf_static`. 이름이 다르면 `pose_topic`, `odom_topic`, `scan_topic`, `command_topic`, `drive_topic`, `map_topic` 인자로 바꾼다. 나머지는 [config/watch.yaml](config/watch.yaml)
+- 차가 보낸 값만 보여준다. 끊긴 값은 빈칸이 되고, 재는 센서가 없는 값(실제 조향각, 미끄럼각, 충돌)은 항상 빈칸이다
+- 위치 메시지에 `child_frame_id`가 없으면 라이다 위치로 본다(f1tenth `particle_filter`의 방식). 직접 만든 위치 추정 노드가 뒤축 위치를 보낸다면 `child_frame_id`를 `base_link`로 채우거나 `pose_frame:=base_link`로 실행한다
+- 배터리와 모터 오류를 보려면 GUI를 켜는 PC에도 `vesc_msgs`가 빌드되어 있어야 한다
 - 상대 차 검출, 레이싱 라인은 `Marker`, `Path` 토픽을 오버레이로 켜서 본다. 전용 메시지만 나오는 토픽은 볼 수 없다
 - 랩타임은 위치 메시지의 시각으로 잰다. 출발선은 처음 받은 차 위치이고, GUI나 `start_line` 설정으로 바꾼다. 위치가 튀거나 1초 넘게 끊기면 그 랩은 버린다
 - 조향각, 미끄럼각, 충돌은 실차에서 측정하는 토픽이 없어 표시되지 않는다

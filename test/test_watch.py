@@ -61,8 +61,9 @@ def stamped(msg, t):
     return msg
 
 
-def odom(t, x, y=0.0, yaw=0.0, v=0.0):
+def odom(t, x, y=0.0, yaw=0.0, v=0.0, frame='base_link'):
     m = stamped(Odometry(), t)
+    m.child_frame_id = frame
     m.pose.pose.position.x, m.pose.pose.position.y = x, y
     m.pose.pose.orientation.z = math.sin(yaw / 2)
     m.pose.pose.orientation.w = math.cos(yaw / 2)
@@ -87,7 +88,8 @@ def test_publishes_nothing(node):
 def test_state_before_any_data(node):
     s = state(node)
     assert s['cars'][0]['pose'] is None and s['scan'] is None
-    assert s['age'] == {'pose': None, 'scan': None, 'command': None}
+    assert set(s['age'].values()) == {None}
+    assert s['cars'][0]['command']['source'] is None and s['cars'][0]['vesc'] is None
     assert sent(node, 'laps')['start_line'] is None
     assert 'map' not in node.hub.sticky
 
@@ -159,3 +161,79 @@ def test_start_line_follows_the_first_correction_only(node):
     node.run_commands()
     node.on_pose(odom(1.10, 0.0))
     assert sent(node, 'laps')['start_line']['pose'] == [1.0, 2.0, 0.0]
+
+
+def drive(speed):
+    m = AckermannDriveStamped()
+    m.drive.speed = speed
+    return m
+
+
+def quiet(node, key, seconds=1.0):
+    """Pretend this topic was last heard `seconds` ago."""
+    node.seen[key] -= seconds
+
+
+def test_particle_filter_pose_is_the_laser(node):
+    """It sends the LiDAR position without a child_frame_id; the car must not be drawn there."""
+    node.on_pose(odom(100.0, 2.0, 3.27, yaw=math.pi / 2, frame=''))
+    scan = stamped(LaserScan(), 100.0)
+    scan.header.frame_id = 'laser'
+    node.on_scan(scan)
+    s = state(node)
+    assert s['cars'][0]['pose'][:2] == pytest.approx([2.0, 3.0])
+    assert s['scan']['pose'][:2] == pytest.approx([2.0, 3.27])
+
+
+def test_yaw_rate_is_measured_from_the_pose(node):
+    for i in range(41):  # through the +-pi wrap; the message itself claims 0
+        node.on_pose(odom(100 + i * 0.025, 0.0, yaw=2.8 + 0.8 * i * 0.025))
+    assert state(node)['cars'][0]['yaw_rate'] == pytest.approx(0.8, abs=1e-3)
+    node.on_pose(odom(101.025, 30.0, yaw=0.0))  # localization corrected itself
+    assert state(node)['cars'][0]['yaw_rate'] is None
+
+
+def test_speed_comes_from_the_wheels(node):
+    node.on_pose(odom(100.0, 0.0, v=9.0))
+    assert state(node)['cars'][0]['speed'] == 9.0
+    node.on_odom(odom(100.0, 0.0, v=3.0))
+    assert state(node)['cars'][0]['speed'] == 3.0
+    quiet(node, 'odom')
+    assert state(node)['cars'][0]['speed'] is None
+
+
+def test_shows_the_command_the_car_got(node):
+    node.on_drive(drive(5.0))
+    assert state(node)['cars'][0]['command'] == {
+        'speed': 5.0, 'steer': 0.0, 'source': 'drive', 'applied': False}
+    node.on_joystick(drive(0.0))
+    node.on_command(drive(0.0))
+    assert state(node)['cars'][0]['command'] == {
+        'speed': 0.0, 'steer': 0.0, 'source': 'joystick', 'applied': True}
+    quiet(node, 'joystick')
+    node.on_command(drive(5.0))
+    assert state(node)['cars'][0]['command']['source'] == 'drive'
+    quiet(node, 'command')
+    node.on_drive(drive(5.0))  # the mux died: asking for 5 m/s does not mean the car gets it
+    assert state(node)['cars'][0]['command']['speed'] is None
+
+
+def test_dead_sensor_disappears_but_a_paused_bag_stays(node):
+    node.on_pose(odom(100.0, 1.0))
+    scan = stamped(LaserScan(), 100.0)
+    scan.header.frame_id = 'laser'
+    node.on_scan(scan)
+    quiet(node, 'scan')
+    assert state(node)['scan'] is None
+    quiet(node, 'pose')
+    s = state(node)
+    assert s['scan'] is not None and s['age']['scan'] >= 1.0
+
+
+def test_battery_and_fault(node):
+    msgs = pytest.importorskip('vesc_msgs.msg')
+    m = msgs.VescStateStamped()
+    m.state.voltage_input = 11.84
+    m.state.fault_code = 2
+    node.on_vesc(m)
+    assert state(node)['cars'][0]['vesc'] == {'voltage': 11.84, 'fault': 2}

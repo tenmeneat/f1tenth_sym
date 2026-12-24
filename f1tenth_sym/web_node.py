@@ -13,11 +13,13 @@ import time
 
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PointStamped, PoseArray, PoseStamped
-from nav_msgs.msg import Path
+from nav_msgs.msg import OccupancyGrid, Path
 import rclpy
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rosidl_runtime_py.utilities import get_message
+from sensor_msgs.msg import LaserScan, PointCloud2
 import tornado.ioloop
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -28,14 +30,19 @@ from .server import Hub, INTERNAL as HUB_INTERNAL, make_app
 INTERNAL = set(HUB_INTERNAL)
 PROTOCOL = 1
 OVERLAY_TYPES = {
+    'nav_msgs/msg/OccupancyGrid': OccupancyGrid,
     'nav_msgs/msg/Path': Path,
     'visualization_msgs/msg/Marker': Marker,
     'visualization_msgs/msg/MarkerArray': MarkerArray,
     'geometry_msgs/msg/PoseArray': PoseArray,
     'geometry_msgs/msg/PoseStamped': PoseStamped,
     'geometry_msgs/msg/PointStamped': PointStamped,
+    'sensor_msgs/msg/LaserScan': LaserScan,
+    'sensor_msgs/msg/PointCloud2': PointCloud2,
 }
 OVERLAY_PERIOD_S = 0.1
+VALUE_PERIOD_S = 0.2
+HIDDEN_TOPICS = {'/rosout', '/parameter_events'}
 
 
 class Car:
@@ -52,8 +59,10 @@ class Overlay:
         self.sub = None
         self.data = None
         self.error = None
+        self.raw = None      # newest message of a type that is shown as text
         self.markers = None
         self.dirty = False
+        self.sent = 0.0
 
 
 class WebNode(Node):
@@ -174,22 +183,59 @@ class WebNode(Node):
     # ---- overlays -------------------------------------------------------
 
     def discover(self):
+        """List what is really published right now, under its real name."""
         topics = []
-        for name, types in self.get_topic_names_and_types():
-            for t in types:
-                if t in OVERLAY_TYPES and self.count_publishers(name) > 0:
-                    topics.append({'topic': name, 'msg_type': t})
-        topics.sort(key=lambda t: t['topic'])
+        for name, types in sorted(self.get_topic_names_and_types()):
+            if name in HIDDEN_TOPICS:
+                continue
+            nodes = sorted({i.node_name for i in self.get_publishers_info_by_topic(name)})
+            if nodes:  # a topic someone only waits for is not published
+                topics.append({'topic': name, 'msg_type': types[0], 'nodes': nodes})
         if topics != self.last_topics:
             self.last_topics = topics
             self.publish_json('topics', {'type': 'topics', 'topics': topics})
+        self.on_topics({t['topic']: t['msg_type'] for t in topics})
         self.sync_overlays()
+
+    @staticmethod
+    def choose(topics, kind, current, default, taken):
+        """The published topic to use for one input: the current one while it is alive, else
+        the usual name, else the only one of that type. None if there is nothing to change."""
+        if current in topics:
+            return None
+        if default in topics:
+            return default
+        same = [n for n, k in topics.items() if k == kind and n not in taken]
+        return same[0] if len(same) == 1 else None
+
+    def on_topics(self, topics):
+        """Called every second with {name: type} of the published topics."""
+
+    @staticmethod
+    def where_is(frame_id, localization, pose):
+        """Map pose of a frame as the running localization sees it, like RViz would."""
+        frame = frame_id.lstrip('/')
+        if frame == 'map':
+            return (0.0, 0.0, 0.0)
+        on_car = localization.frames.on_car(frame)
+        if on_car is None and frame == 'laser':
+            on_car = localization.default_mount
+        if on_car is not None:
+            if pose is None:
+                raise LookupError('the car has no position yet')
+            return cv.compose(pose, on_car)
+        found = localization.frames.to_map(frame)
+        if found is None:
+            raise LookupError(f"frame '{frame_id}' is not connected to map on /tf")
+        return found[0]
 
     def sync_overlays(self):
         types = {t['topic']: t['msg_type'] for t in self.last_topics or []}
         for topic in list(self.overlays):
             if topic not in self.wanted:
-                self.destroy_subscription(self.overlays.pop(topic).sub)
+                gone = self.overlays.pop(topic)
+                if gone.sub:
+                    self.destroy_subscription(gone.sub)
                 self._send(self.hub.forget, 'overlay:' + topic)
         for topic in self.wanted:
             if topic in self.overlays or topic not in types:
@@ -205,10 +251,23 @@ class WebNode(Node):
                 durability=DurabilityPolicy.TRANSIENT_LOCAL if latched
                 else DurabilityPolicy.VOLATILE)
             overlay = Overlay()
-            cls = OVERLAY_TYPES[types[topic]]
-            overlay.sub = self.create_subscription(
-                cls, topic, self.guard(lambda m, o=overlay: self.on_overlay(o, m)), qos)
             self.overlays[topic] = overlay
+            handler = self.on_overlay
+            cls = OVERLAY_TYPES.get(types[topic])
+            if cls is None:
+                handler = self.on_value
+                try:
+                    cls = get_message(types[topic])
+                except (AttributeError, ImportError, ValueError):
+                    overlay.error = f'{types[topic]} is not installed on this computer'
+                    overlay.dirty = True
+                    continue
+            overlay.sub = self.create_subscription(
+                cls, topic, self.guard(lambda m, o=overlay, h=handler: h(o, m)), qos)
+
+    def on_value(self, o, msg):
+        o.raw = msg  # converted only when it is sent
+        o.dirty = True
 
     def on_overlay(self, o, msg):
         o.dirty = True
@@ -230,10 +289,16 @@ class WebNode(Node):
                 elif isinstance(msg, PoseStamped):
                     pose = cv.pose_out(cv.compose(frame, cv.pose2d(msg.pose)))
                     o.data = {'kind': 'poses', 'poses': [pose]}
+                elif isinstance(msg, OccupancyGrid):
+                    o.data = {'kind': 'points', 'points': cv.wall_points(frame, msg)}
+                elif isinstance(msg, LaserScan):
+                    o.data = {'kind': 'points', 'points': cv.scan_points(frame, msg)}
+                elif isinstance(msg, PointCloud2):
+                    o.data = {'kind': 'points', 'points': cv.cloud_points(frame, msg)}
                 else:
                     o.data = {'kind': 'point', 'point': cv.points_out(frame, [msg.point])[0]}
             o.error = None
-        except LookupError as e:
+        except (LookupError, ValueError) as e:
             o.error = str(e)
 
     def send_overlays(self):
@@ -243,9 +308,15 @@ class WebNode(Node):
                 o.dirty = True
             if not o.dirty:
                 continue
-            o.dirty = False
-            data = ({'kind': 'markers', 'markers': o.markers.items()} if o.markers
-                    else o.data or {'kind': None})
+            if o.raw is not None and now - o.sent < VALUE_PERIOD_S:
+                continue
+            o.dirty, o.sent = False, now
+            if o.raw is not None:
+                data = {'kind': 'values', 'values': cv.values_out(o.raw)}
+            elif o.markers:
+                data = {'kind': 'markers', 'markers': o.markers.items()}
+            else:
+                data = o.data or {'kind': None}
             self.publish_json('overlay:' + topic,
                               {'type': 'overlay', 'topic': topic, 'error': o.error, **data})
 

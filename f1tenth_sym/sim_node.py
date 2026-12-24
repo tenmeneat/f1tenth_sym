@@ -1,5 +1,6 @@
 """ROS 2 node: runs the simulator and speaks the f1tenth_gym_ros topics."""
 import array
+from collections import deque
 import math
 import os
 import time
@@ -9,7 +10,7 @@ from geometry_msgs.msg import (PoseStamped, PoseWithCovarianceStamped, Transform
                                Twist)
 from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile
 from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import LaserScan
@@ -17,6 +18,7 @@ from std_msgs.msg import Bool
 from tf2_msgs.msg import TFMessage
 
 from . import convert as cv
+from .localization import Localization
 from .engine.core import LidarParams, Simulator, VehicleParams
 from .engine.maps import list_maps, load_map
 from .web_node import run, WebNode
@@ -39,12 +41,25 @@ class SimNode(WebNode):
         param = self.param
         self.maps_dir = param('maps_dir', '') or os.path.join(self.share, 'maps')
         localization = param('localization_topic', '')
+        topics = param('topics', 'gym')
+        if topics not in ('gym', 'car'):
+            raise ValueError("topics must be 'gym' or 'car'")
+        self.like_car = topics == 'car'
+        if self.like_car and localization:
+            raise ValueError('localization_topic gives away the true position, which '
+                             'topics:=car is meant to hide. Use only one of them')
         ego = param('ego_namespace', 'ego_racecar')
         opp = param('opp_namespace', 'opp_racecar')
         num_agents = param('num_agents', 1)
         default = VehicleParams()
         vehicle = VehicleParams(**{k: float(param('vehicle.' + k, v))
                                    for k, v in vars(default).items()})
+        # base_link: centre of gravity in the gym, rear axle on the car. The engine and the GUI
+        # always use the centre of gravity.
+        self.base = (-vehicle.lr if self.like_car else 0.0, 0.0, 0.0)
+        self.mount = tuple(map(float, param('lidar.mount', [0.275, 0.0, 0.0])))
+        self.scan_every = 1 / (0.01 * (param('lidar.rate_hz', 0.0)
+                                       or (40.0 if self.like_car else 100.0)))
         lidar = LidarParams(
             num_beams=param('lidar.num_beams', 1080),
             angle_min=param('lidar.angle_min', -2.35619449),
@@ -52,7 +67,7 @@ class SimNode(WebNode):
             range_min=param('lidar.range_min', 0.0),
             range_max=param('lidar.range_max', 30.0),
             noise_std=param('lidar.noise_std', 0.01),
-            mount=tuple(param('lidar.mount', [0.275, 0.0, 0.0])))
+            mount=cv.compose(self.base, self.mount))
 
         self.paused = False
         self.due = None         # clock time of the next physics step, in ns
@@ -79,9 +94,21 @@ class SimNode(WebNode):
             time.sleep(0.05)
         if self.count_publishers('scan'):
             raise ValueError(FOREIGN_SCAN)
-        self.map_pub = self.create_publisher(OccupancyGrid, 'map', latched)
+        # On the car the map comes from map_server or SLAM, so with topics:=car it has to here.
+        self.map_pub = (None if self.like_car
+                        else self.create_publisher(OccupancyGrid, 'map', latched))
+        self.steps = 0
+        self.next_scan = 0.0
+        self.odom = (0.0, 0.0, 0.0)       # what the wheels say, as in vesc_to_odom
+        self.truth = deque(maxlen=300)    # (stamp, true base pose), to judge localization
+        self.error = None
         self.create_topics(ego, latched, localization)
         self.enter_map()
+
+        # Only listens. In gym mode /tf is our own, so there only pose topics are looked at.
+        self.where = Localization(self, 'base_link', param('pose_frame', 'laser'), self.mount,
+                                  '', self.on_estimate, use_tf=self.like_car)
+        self.where.speed = lambda: float(self.sim.state[0, 3])
 
         self.create_timer(self.sim.dt / 2, self.catch_up)
         self.start_timers()
@@ -90,11 +117,14 @@ class SimNode(WebNode):
         self.tf_pub = self.create_publisher(TFMessage, '/tf', 100)
         self.tf_static_pub = self.create_publisher(TFMessage, '/tf_static', latched)
         self.clock_pub = self.create_publisher(Clock, '/clock', 10)
+        if self.like_car:
+            self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
         for car in self.cars.values():
             suffix = '' if car.index < 2 else str(car.index)
             mine = car is self.ego
             car.scan_pub = self.create_publisher(
-                LaserScan, 'scan' if mine else 'opp_scan' + suffix, 10)
+                LaserScan, 'scan' if mine else 'opp_scan' + suffix,
+                qos_profile_sensor_data if self.like_car else 10)
             car.odom_pubs = [self.create_publisher(Odometry, f'{car.name}/odom', 10)]
             car.collision_pub = self.create_publisher(Bool, f'{car.name}/collision', 10)
             if not mine:
@@ -102,10 +132,11 @@ class SimNode(WebNode):
                     self.create_publisher(Odometry, f'{ego}/opp_odom{suffix}', 10))
                 self.ego.odom_pubs = getattr(self.ego, 'odom_pubs', []) + [
                     self.create_publisher(Odometry, f'{car.name}/opp_odom', 10)]
-            self.create_subscription(
-                AckermannDriveStamped, 'drive' if mine else 'opp_drive' + suffix,
-                lambda m, c=car: self.on_drive(c, m), 10)
-            if mine:
+            self.listen_drive(car, 'drive' if mine else 'opp_drive' + suffix)
+            car.usual_drive = car.drive_sub.topic_name
+            if mine and self.like_car:
+                pass  # /initialpose tells localization where the car is, it does not move it
+            elif mine:
                 self.create_subscription(
                     PoseWithCovarianceStamped, '/initialpose',
                     lambda m, c=car: self.on_pose(c, m.pose.pose), 10)
@@ -119,10 +150,22 @@ class SimNode(WebNode):
         self.create_subscription(Twist, '/cmd_vel', self.on_cmd_vel, 10)
         self.create_subscription(Bool, '/pause_sim', self.on_pause, 10)
 
-        mount = self.sim.lidar.mount
         self.tf_static_pub.publish(TFMessage(transforms=[
-            self.transform(Time().to_msg(), c.name + '/base_link', c.name + '/laser', mount)
+            self.transform(Time().to_msg(), self.frame(c, 'base_link'), self.frame(c, 'laser'),
+                           self.mount)
             for c in self.cars.values()]))
+
+    def listen_drive(self, car, topic):
+        if hasattr(car, 'drive_sub'):
+            self.destroy_subscription(car.drive_sub)
+        car.drive_sub = self.create_subscription(
+            AckermannDriveStamped, topic, lambda m, c=car: self.on_drive(c, m), 10)
+
+    def frame(self, car, part):
+        return part if self.like_car and car is self.ego else f'{car.name}/{part}'
+
+    def base_pose(self, index):
+        return cv.compose(self.sim.pose(index), self.base)
 
     def discover(self):
         if self.count_publishers('scan') > 1:  # a car joined after we started
@@ -130,6 +173,24 @@ class SimNode(WebNode):
             rclpy.shutdown()
             return
         super().discover()
+
+    def on_topics(self, topics):
+        mine = {t['topic'] for t in self.last_topics if t['nodes'] == [self.get_name()]}
+        self.where.discover(topics, skip=mine)
+        now = self.ego.drive_sub.topic_name
+        found = self.choose(topics, 'ackermann_msgs/msg/AckermannDriveStamped', now,
+                            self.ego.usual_drive, {c.usual_drive for c in self.cars.values()})
+        if found:
+            self.get_logger().info(f'{now} is not published, the car now follows {found}')
+            self.listen_drive(self.ego, found)
+
+    def on_estimate(self, stamp, pose, msg):
+        """Compare localization with where the car really was at that moment."""
+        if not self.truth:
+            return
+        _, real = min(self.truth, key=lambda t: abs(t[0] - stamp))
+        self.error = {'distance': cv.num(math.dist(pose[:2], real[:2]), 3),
+                      'angle': cv.num(math.remainder(pose[2] - real[2], math.tau), 3)}
 
     # ---- map ------------------------------------------------------------
 
@@ -147,6 +208,9 @@ class SimNode(WebNode):
             car.timer.clear()
         self.set_start_line(self.sim.starts[0])
         g = self.sim.grid
+        self.get_logger().info(f"Map '{g.name}' ready")
+        if self.map_pub is None:
+            return
         msg = OccupancyGrid()
         msg.header.frame_id = 'map'
         msg.header.stamp = self.now()
@@ -155,7 +219,6 @@ class SimNode(WebNode):
         self.fill_pose(msg.info.origin, g.origin)
         msg.data = array.array('b', g.occupancy.tobytes())
         self.map_pub.publish(msg)
-        self.get_logger().info(f"Map '{g.name}' ready")
 
     def send_map(self):
         g = self.sim.grid
@@ -209,11 +272,18 @@ class SimNode(WebNode):
     def publish_topics(self, stamp):
         # Same time as the message stamps, so nodes with and without use_sim_time agree.
         self.clock_pub.publish(Clock(clock=stamp))
-        cfg = self.sim.lidar
+        self.steps += 1
+        scan_due = self.steps >= self.next_scan
+        if scan_due:
+            self.next_scan = max(self.next_scan + self.scan_every, self.steps)
         transforms = []
+        self.truth.append((stamp.sec + stamp.nanosec * 1e-9, self.base_pose(0)))
+        if self.like_car:
+            transforms += self.wheel_odometry(stamp)
         for car in self.cars.values():
-            pose = self.sim.pose(car.index)
-            transforms.append(self.transform(stamp, 'map', car.name + '/base_link', pose))
+            pose = self.base_pose(car.index)
+            if not (self.like_car and car is self.ego):  # the car does not know this
+                transforms.append(self.transform(stamp, 'map', car.name + '/base_link', pose))
 
             _, _, _, v, _, yaw_rate, slip = self.sim.state[car.index].tolist()
             odom = Odometry()
@@ -222,7 +292,7 @@ class SimNode(WebNode):
             odom.child_frame_id = car.name + '/base_link'
             self.fill_pose(odom.pose.pose, pose)
             odom.twist.twist.linear.x = v * math.cos(slip)
-            odom.twist.twist.linear.y = v * math.sin(slip)
+            odom.twist.twist.linear.y = v * math.sin(slip) + yaw_rate * self.base[0]
             odom.twist.twist.angular.z = yaw_rate
             for pub in car.odom_pubs:
                 pub.publish(odom)
@@ -230,17 +300,46 @@ class SimNode(WebNode):
                 odom.child_frame_id = 'base_link'
                 self.localization_pub.publish(odom)
 
-            scan = LaserScan()
-            scan.header.stamp = stamp
-            scan.header.frame_id = car.name + '/laser'
-            scan.angle_min, scan.angle_max = cfg.angle_min, cfg.angle_max
-            scan.angle_increment = cfg.increment
-            scan.scan_time = self.sim.dt
-            scan.range_min, scan.range_max = cfg.range_min, cfg.range_max
-            scan.ranges = array.array('f', self.sim.scans[car.index].astype('f').tobytes())
-            car.scan_pub.publish(scan)
             car.collision_pub.publish(Bool(data=car.collided))
-        self.tf_pub.publish(TFMessage(transforms=transforms))
+            if scan_due:
+                car.scan_pub.publish(self.scan_msg(stamp, car))
+        if transforms:
+            self.tf_pub.publish(TFMessage(transforms=transforms))
+
+    def scan_msg(self, stamp, car):
+        cfg = self.sim.lidar
+        scan = LaserScan()
+        scan.header.stamp = stamp
+        scan.header.frame_id = self.frame(car, 'laser')
+        scan.angle_min, scan.angle_max = cfg.angle_min, cfg.angle_max
+        scan.angle_increment = cfg.increment
+        scan.scan_time = self.sim.dt * self.scan_every
+        scan.range_min, scan.range_max = cfg.range_min, cfg.range_max
+        scan.ranges = array.array('f', self.sim.scans[car.index].astype('f').tobytes())
+        return scan
+
+    def wheel_odometry(self, stamp):
+        """Same calculation as vesc_to_odom: motor speed and the commanded steering angle. It
+        drifts whenever the tyres slip or the steering lags, just like on the car."""
+        _, _, _, v, _, _, slip = self.sim.state[0].tolist()
+        p = self.sim.vehicle
+        speed = v * math.cos(slip)
+        speed = 0.0 if abs(speed) < 0.05 else speed
+        yaw_rate = speed * math.tan(self.sim.command[0, 0]) / (p.lf + p.lr)
+        x, y, yaw = self.odom
+        dt = self.sim.dt
+        self.odom = (x + speed * math.cos(yaw) * dt, y + speed * math.sin(yaw) * dt,
+                     math.remainder(yaw + yaw_rate * dt, math.tau))
+        if self.steps % 2:  # the VESC is read at 50 Hz
+            return []
+        msg = Odometry()
+        msg.header.stamp = stamp
+        msg.header.frame_id, msg.child_frame_id = 'odom', 'base_link'
+        self.fill_pose(msg.pose.pose, self.odom)
+        msg.twist.twist.linear.x = speed
+        msg.twist.twist.angular.z = yaw_rate
+        self.odom_pub.publish(msg)
+        return [self.transform(stamp, 'odom', 'base_link', self.odom)]
 
     @staticmethod
     def fill_pose(msg, pose):
@@ -313,27 +412,48 @@ class SimNode(WebNode):
                             'source': car.source},
                 'collision': car.collided,
                 'lap': self.lap_info(car.timer),
+                'estimate': self.estimate_out() if car is self.ego else None,
             })
         cfg = self.sim.lidar
         self.publish_json('state', {
             'type': 'state', 'time': round(self.sim.time, 3), 'paused': self.paused, 'age': None,
             'cars': cars,
             'scan': {'car': self.ego.name, 'pose': cv.pose_out(self.sim.lidar_pose(0)),
-                     'angle_min': cv.num(cfg.angle_min, 6),
+                     'mount': cv.pose_out(cfg.mount), 'angle_min': cv.num(cfg.angle_min, 6),
                      'angle_increment': cv.num(cfg.increment, 8),
                      'ranges_mm': cv.scan_ranges_mm(self.sim.scans[0], cfg.range_min,
                                                     cfg.range_max)},
+            'from': self.sources(),
         }, sticky=False)
 
+    def sources(self):
+        """The topics that carry the values in this message, by their real names."""
+        truth = self.ego.odom_pubs[0].topic_name
+        return {'pose': {'topic': truth, 'frames': []}, 'speed': truth,
+                'scan': self.ego.scan_pub.topic_name, 'drive': self.ego.drive_sub.topic_name,
+                'map': self.map_pub.topic_name if self.map_pub else None,
+                'command': None, 'joystick': None}
+
+    def estimate_out(self):
+        """Where the running localization puts the car, or None if there is none."""
+        w = self.where
+        if w.pose is None:
+            return None
+        return {'pose': cv.pose_out(cv.compose(w.pose, cv.inverse(self.base))),
+                'age': round(time.monotonic() - w.heard, 2), 'from': w.source,
+                'error': self.error, 'jumps': w.jump_out()}
+
     def frame_pose(self, frame_id):
-        """Covers the frames the simulator defines."""
+        """Frames as the algorithms see them. With topics:=car that is localization's view."""
         frame = frame_id.lstrip('/')
         if frame == 'map':
             return (0.0, 0.0, 0.0)
         name, _, part = frame.partition('/')
         car = self.cars.get(name)
+        if self.like_car and (car is None or car is self.ego):
+            return self.where_is(frame_id, self.where, self.where.pose)
         if car and part == 'base_link':
-            return self.sim.pose(car.index)
+            return self.base_pose(car.index)
         if car and part == 'laser':
             return self.sim.lidar_pose(car.index)
         raise LookupError(f"frame '{frame_id}' is not known; use map, "

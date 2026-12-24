@@ -58,6 +58,43 @@ def scan_ranges_mm(ranges, range_min, range_max):
     return [v if good else None for v, good in zip(mm, ok.tolist())]
 
 
+def place_points(frame, x, y, limit=2000):
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    every = max(1, math.ceil(len(x) / limit))
+    x, y = x[::every], y[::every]
+    c, s = math.cos(frame[2]), math.sin(frame[2])
+    return np.round(np.stack([frame[0] + c * x - s * y, frame[1] + s * x + c * y], 1),
+                    3).tolist()
+
+
+def wall_points(frame, grid):
+    """Centres of the occupied cells of an occupancy grid."""
+    info = grid.info
+    cells = np.asarray(grid.data, dtype=np.int16).reshape(info.height, info.width)
+    row, col = np.nonzero(cells >= 65)
+    return place_points(compose(frame, pose2d(info.origin)), (col + 0.5) * info.resolution,
+                        (row + 0.5) * info.resolution, limit=6000)
+
+
+def scan_points(frame, scan):
+    r = np.asarray(scan.ranges, dtype=np.float64)
+    r = np.where((r >= scan.range_min) & (r < scan.range_max), r, np.nan)
+    a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
+    return place_points(frame, r * np.cos(a), r * np.sin(a))
+
+
+def cloud_points(frame, cloud):
+    at = {f.name: f.offset for f in cloud.fields if f.datatype == 7}  # FLOAT32
+    if 'x' not in at or 'y' not in at:
+        raise ValueError('the point cloud has no float x and y')
+    kind = np.dtype({'names': ['x', 'y'], 'formats': ['>f4' if cloud.is_bigendian else '<f4'] * 2,
+                     'offsets': [at['x'], at['y']], 'itemsize': cloud.point_step})
+    n = cloud.width * cloud.height
+    p = np.frombuffer(bytes(cloud.data), dtype=kind, count=n)
+    return place_points(frame, p['x'].astype(float), p['y'].astype(float))
+
+
 def grid_png(data, width, height):
     """Occupancy grid -> grayscale PNG, north (max y) up: free 255, unknown 205, occupied 0."""
     grid = np.asarray(data, dtype=np.int16).reshape(height, width)
@@ -70,6 +107,41 @@ def grid_png(data, width, height):
     return (b'\x89PNG\r\n\x1a\n'
             + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b''))
+
+
+def values_out(msg, limit=24):
+    """Any message as {field path: value}, long lists as their length and first numbers."""
+    out = {}
+
+    def walk(v, path):
+        if len(out) >= limit:
+            return
+        if hasattr(v, 'get_fields_and_field_types'):
+            if path.endswith('orientation') or path.endswith('rotation'):
+                out[path + ' (yaw)'] = num(yaw_of(v), 3)
+                return
+            for name in v.get_fields_and_field_types():
+                walk(getattr(v, name), f'{path}.{name}' if path else name)
+        elif isinstance(v, (bool, str)):
+            out[path] = v if isinstance(v, bool) else v[:80]
+        elif isinstance(v, (int, float, np.generic)):
+            x = float(v)
+            out[path] = (int(v) if x.is_integer() and isinstance(v, (int, np.integer))
+                         else round(x, 4) if math.isfinite(x) else str(x))
+        elif isinstance(v, (bytes, bytearray)):
+            out[path] = f'{len(v)} bytes'
+        else:
+            first = list(v[:3])
+            if first and hasattr(first[0], 'get_fields_and_field_types'):
+                out[path] = f'{len(v)} items'
+                walk(first[0], path + '[0]')
+            else:
+                shown = ', '.join(str(x)[:20] if isinstance(x, (str, bool))
+                                  else str(round(float(x), 3)) for x in first)
+                out[path] = shown if len(v) <= 3 else f'{len(v)}: {shown}, ...'
+    walk(msg, '')
+    return {k: v for k, v in out.items()
+            if not k.startswith('header.stamp') and not k.endswith('covariance')}
 
 
 class MarkerStore:

@@ -63,7 +63,7 @@ def stamped(msg, t):
 
 def odom(t, x, y=0.0, yaw=0.0, v=0.0, frame='base_link'):
     m = stamped(Odometry(), t)
-    m.child_frame_id = frame
+    m.header.frame_id, m.child_frame_id = 'map', frame
     m.pose.pose.position.x, m.pose.pose.position.y = x, y
     m.pose.pose.orientation.z = math.sin(yaw / 2)
     m.pose.pose.orientation.w = math.cos(yaw / 2)
@@ -108,7 +108,7 @@ def test_scan_is_placed_where_it_was_taken(node):
     t.header.frame_id, t.child_frame_id = 'base_link', 'laser'
     t.transform.translation.x = 0.3
     t.transform.rotation.w = 1.0
-    node.on_static_tf(TFMessage(transforms=[t]))
+    node.where.on_static_tf(TFMessage(transforms=[t]))
     for i in range(5):
         node.on_pose(odom(100 + i * 0.025, i * 0.2, v=8.0))
     scan = stamped(LaserScan(), 100.05)
@@ -171,7 +171,10 @@ def drive(speed):
 
 def quiet(node, key, seconds=1.0):
     """Pretend this topic was last heard `seconds` ago."""
-    node.seen[key] -= seconds
+    if key == 'pose':
+        node.where.heard -= seconds
+    else:
+        node.seen[key] -= seconds
 
 
 def test_particle_filter_pose_is_the_laser(node):
@@ -237,3 +240,71 @@ def test_battery_and_fault(node):
     m.state.fault_code = 2
     node.on_vesc(m)
     assert state(node)['cars'][0]['vesc'] == {'voltage': 11.84, 'fault': 2}
+
+
+def tf(t, parent, child, x, y=0.0, yaw=0.0):
+    m = TransformStamped()
+    stamped(m, t)
+    m.header.frame_id, m.child_frame_id = parent, child
+    m.transform.translation.x, m.transform.translation.y = float(x), float(y)
+    m.transform.rotation.z, m.transform.rotation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+    return m
+
+
+def moving(node, *links):
+    node.where.on_tf(TFMessage(transforms=list(links)))
+
+
+def test_position_from_tf_alone(node):
+    """Cartographer publishes no pose message: map -> odom is its, odom -> base_link the wheels'."""
+    moving(node, tf(100.0, 'odom', 'base_link', 1.0))
+    assert state(node)['cars'][0]['pose'] is None
+    moving(node, tf(100.0, 'map', 'odom', 5.0, 5.0, math.pi / 2))
+    moving(node, tf(100.02, 'odom', 'base_link', 2.0))
+    s = state(node)
+    assert s['cars'][0]['pose'] == pytest.approx([5.0, 7.0, math.pi / 2], abs=1e-3)
+    assert s['from']['pose'] == {'topic': '/tf', 'frames': ['map', 'odom', 'base_link']}
+    node.on_pose(odom(100.03, 50.0))  # a pose message next to it changes nothing
+    assert state(node)['cars'][0]['pose'][0] == 5.0
+
+
+def test_tf_of_the_laser_frame(node):
+    """particle_filter moves the laser frame, while the wheels give base_link another parent."""
+    node.where.on_static_tf(TFMessage(transforms=[tf(0, 'base_link', 'laser', 0.27)]))
+    moving(node, tf(100.0, 'odom', 'base_link', 9.0), tf(100.0, '/map', '/laser', 3.27))
+    assert state(node)['cars'][0]['pose'] == pytest.approx([3.0, 0.0, 0.0])
+
+
+def test_dead_localization_shows_although_the_wheels_go_on(node):
+    moving(node, tf(100.0, 'map', 'odom', 0.0), tf(100.0, 'odom', 'base_link', 0.0))
+    parent, pose, stamp, heard = node.where.frames.moving['odom']
+    node.where.frames.moving['odom'] = (parent, pose, stamp, heard - 3.0)
+    moving(node, tf(100.02, 'odom', 'base_link', 0.1))
+    assert state(node)['age']['pose'] >= 3.0
+
+
+def test_jumps_are_counted(node):
+    node.on_odom(odom(100.0, 0.0, v=4.0))
+    for i in range(20):
+        node.on_pose(odom(100 + i * 0.025, i * 0.1))
+    assert state(node)['cars'][0]['jumps']['count'] == 0
+    node.on_pose(odom(100.5, 1.9, y=0.8))
+    j = state(node)['cars'][0]['jumps']
+    assert j['count'] == 1 and j['size'] == pytest.approx(0.8)
+
+
+def test_other_topic_names_are_found(node):
+    node.on_topics({'/lidar/points_2d': 'sensor_msgs/msg/LaserScan',
+                    '/my_slam/pose': 'nav_msgs/msg/Odometry'})
+    assert node.roles['scan'][1] == '/lidar/points_2d'
+    assert '/my_slam/pose' in node.where.subs
+    node.on_topics({'/scan': 'sensor_msgs/msg/LaserScan'})
+    assert node.roles['drive'][1] == '/drive'
+
+
+def test_inputs_follow_what_is_published(node):
+    kind = 'ackermann_msgs/msg/AckermannDriveStamped'
+    assert node.choose({'/drive': kind, '/my_drive': kind}, kind, '/drive', '/drive', set()) is None
+    assert node.choose({'/my_drive': kind}, kind, '/drive', '/drive', {'/drive'}) == '/my_drive'
+    assert node.choose({'/drive': kind}, kind, '/my_drive', '/drive', {'/drive'}) == '/drive'
+    assert node.choose({'/a': kind, '/b': kind}, kind, '/drive', '/drive', set()) is None

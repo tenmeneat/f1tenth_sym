@@ -43,11 +43,19 @@ py = height - (y - origin[1]) / resolution
     "speed":2.0, "steer":0.05, "yaw_rate":0.3, "slip":0.02,
     "command":{"speed":2.0,"steer":0.1,"source":"drive"},
     "collision":false,
-    "lap":{"count":2,"last":31.42,"best":30.98,"current":12.3}
+    "lap":{"count":2,"last":31.42,"best":30.98,"current":12.3},
+    "estimate":{"pose":[-6.4,0.1,0.0],"age":0.01,"from":{"topic":"/tf","frames":["map","odom","base_link"]},
+      "error":{"distance":0.08,"angle":0.01},"jumps":{"count":0,"size":null,"ago":null}}
   }],
-  "scan":{"car":"ego_racecar","pose":[-6.2,0.1,0.0],"angle_min":-2.356194,"angle_increment":0.00436741,"ranges_mm":[1234,null]}
+  "from":{"pose":{"topic":"/ego_racecar/odom","frames":[]},"speed":"/ego_racecar/odom","scan":"/scan","drive":"/drive","map":null,"command":null,"joystick":null},
+  "scan":{"car":"ego_racecar","pose":[-6.2,0.1,0.0],"mount":[0.1036,0.0,0.0],"angle_min":-2.356194,"angle_increment":0.00436741,"ranges_mm":[1234,null]}
 }
 ```
+- `from`: 각 값이 실제로 나온 토픽 이름. 없으면 `null`. 화면에 이름을 쓸 때는 이 값을 쓰고 고정된 이름을 쓰지 않는다. `pose.frames`는 `/tf`에서 이어진 프레임. 시뮬에서 `map`이 `null`이면 시뮬레이터가 맵을 발행하지 않는 것이고(`topics:=car`), 그때 `map` 메시지는 시뮬레이터가 쓰는 진짜 벽이다
+- `estimate`: 시뮬의 ego에만. 실행 중인 위치 추정이 믿는 위치이고 `pose`가 진짜 위치다. 위치 추정이 없으면 `null`
+  - `error`: 같은 시각의 진짜 위치와의 차이. `age`: 마지막 추정 후 지난 시간. `map → odom`이 멈추면 `odom`이 계속 와도 커진다
+  - `jumps`: 차가 갈 수 있는 거리보다 크게 튄 횟수, 마지막 크기(m), 지난 시간(초). 관전 모드에서는 `cars[0].jumps`에 같은 형식으로 온다
+- `scan.mount`: `pose` 기준 라이다의 위치
 - `age`: 관전 모드에서만 `{"pose":0.02,"odom":0.01,"scan":0.03,"command":0.01,"drive":0.01,"joystick":null,"vesc":0.02}`. 마지막 수신 후 지난 시간(초)이고 한 번도 못 받았으면 `null`. 값이 커지면 신호가 끊긴 것이니 화면에 표시한다
 - 관전 모드에서 일부 토픽만 0.5초 넘게 끊기면 그 토픽의 값은 `null`이 된다. `pose`만 마지막 위치를 유지한다. 전부 멈추면(rosbag 일시정지) 마지막 값이 그대로 남는다
 - 관전 모드의 값은 차가 보낸 것만 쓴다
@@ -82,9 +90,10 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 
 ### `topics` (변경 시)
 ```json
-{"type":"topics","topics":[{"topic":"/raceline","msg_type":"nav_msgs/msg/Path"}]}
+{"type":"topics","topics":[{"topic":"/raceline","msg_type":"nav_msgs/msg/Path","nodes":["planner"]}]}
 ```
-화면에 겹쳐 그릴 수 있는 토픽. 지원 타입: `Path`, `Marker`, `MarkerArray`, `PoseArray`, `PoseStamped`, `PointStamped`.
+지금 발행 중인 모든 토픽과 발행하는 노드. 1초마다 확인하고, 구독자만 있는 이름은 넣지 않는다 (`/rosout`, `/parameter_events` 제외).
+그릴 수 있는 타입은 `Path`, `Marker`, `MarkerArray`, `PoseArray`, `PoseStamped`, `PointStamped`, `LaserScan`, `PointCloud2`, `OccupancyGrid`이고, 나머지는 값으로 온다.
 
 ### `overlay` (구독한 토픽만, 최대 10 Hz)
 공통 필드는 `topic`, `error`, `kind`다. 매번 **그 토픽의 전체 상태**가 오므로 이전 것을 지우고 다시 그리면 된다.
@@ -94,6 +103,8 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 | `path` | `points: [[x,y], ...]` |
 | `poses` | `poses: [[x,y,yaw], ...]` |
 | `point` | `point: [x,y]` |
+| `points` | `points: [[x,y], ...]` (스캔, 점군, 맵의 벽) |
+| `values` | `values: {"drive.speed": 2.0, ...}` (그릴 수 없는 타입, 최대 5 Hz) |
 | `markers` | `markers: [...]` (삭제와 수명은 서버가 처리) |
 | `null` | 표시할 데이터 없음. `error` 확인 |
 
@@ -102,7 +113,7 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 ```
 - `shape`: `arrow` `cube` `sphere` `cylinder` `line_strip` `line_list` `cube_list` `sphere_list` `points` `text` `mesh` `triangle_list` `unknown`
 - `color`는 0~1 범위의 RGBA. `points`는 이미 map 좌표이므로 `pose`를 다시 적용하지 않는다
-- `error`: 알 수 없는 프레임이면 이유가 들어온다. 시뮬의 지원 프레임은 `map`, `<차 id>/base_link`, `<차 id>/laser`. 관전 모드는 `map`과 `/tf_static`으로 `base_link`에 고정된 프레임
+- `error`: 알 수 없는 프레임이면 이유가 들어온다. 시뮬(`topics:=gym`)의 지원 프레임은 `map`, `<차 id>/base_link`, `<차 id>/laser`. `topics:=car`와 관전 모드는 `/tf`, `/tf_static`으로 `map`에 이어진 프레임이고, 위치는 위치 추정이 믿는 대로 그려진다
 
 ### `error`
 ```json

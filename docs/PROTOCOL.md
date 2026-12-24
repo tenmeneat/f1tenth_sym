@@ -139,7 +139,7 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 | `{"type":"place","car":"ego_racecar","x":0,"y":0,"yaw":0}` | 차를 옮기고, 그 위치를 `reset` 위치로 저장. 벽이나 맵 밖이면 에러 |
 | `{"type":"reset"}` | 모든 차를 마지막 `place` 위치(없으면 시작 위치)로 옮기고 `start`를 기다린다 |
 | `{"type":"start"}` | `hold`를 풀고 `/drive`를 따른다 |
-| `{"type":"initial_pose","x":0,"y":0,"yaw":0}` | 시뮬: ego를 옮기고 `/initialpose`로도 알린다. 관전 모드: `/initialpose`만 발행한다. 듣는 노드가 없으면 에러 (Cartographer는 듣지 않는다) |
+| `{"type":"initial_pose","x":0,"y":0,"yaw":0}` | 시뮬: ego를 옮기고 위치 추정에도 알린다. 관전 모드: 위치 추정에만 알린다. MCL에는 `/initialpose`로, Cartographer에는 서비스로 보낸다. 받을 노드가 없거나 Cartographer가 거절하면 에러 |
 | `{"type":"opponent","on":true}` | 상대 차를 넣거나 모두 뺀다 |
 | `{"type":"add_obstacle","x":0,"y":0,"yaw":0,"size":[0.3,0.3,0.3]}` | 장애물 추가. 크기는 0.05~5 m. 벽이나 차 위면 에러 |
 | `{"type":"remove_obstacle","id":1}` / `clear_obstacles` | 장애물 하나 / 전부 삭제 |

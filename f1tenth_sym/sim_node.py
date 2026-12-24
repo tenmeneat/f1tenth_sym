@@ -554,7 +554,7 @@ class SimNode(WebNode):
         """Put the car there and tell localization, so that both agree."""
         pose = self.pose_arg(msg)
         self.place(self.ego, pose)
-        self.own_initial = self.tell_localization(cv.compose(pose, self.base))
+        self.own_initial = self.tell_localization(cv.compose(pose, self.base), msg.get('client'))
 
     def cmd_opponent(self, msg):
         if not isinstance(msg['on'], bool):

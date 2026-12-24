@@ -34,7 +34,7 @@ ros2 launch f1tenth_sym sim.launch.py map:=levine num_agents:=2
 
 브라우저에서 `http://localhost:8080`을 연다. 화면은 비어 있고, 왼쪽에서 토픽을 체크하면 하나씩 나타난다. 차는 **Start**를 누를 때까지 `/drive`를 무시하고 서 있는다. GUI 없이 바로 달리게 하려면 `autostart:=true`를 준다.
 
-첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `localization_topic`, `topics`, `autostart`, `config`.
+첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `localization_topic`, `topics`, `autostart`, `cartographer_config`, `config`.
 
 `host`의 기본값은 이 PC에서만 접속되는 `127.0.0.1`이다. `0.0.0.0`으로 열면 인증이 없어서 같은 네트워크의 누구나 조작할 수 있다.
 
@@ -46,7 +46,18 @@ ros2 launch f1tenth_sym watch.launch.py
 
 **실차가 켜진 네트워크에서는 `sim.launch.py`를 쓰지 않는다.** 시뮬레이터는 가짜 `/scan`, `/map`, `/tf`를 발행해서 차의 알고리즘을 속인다. 다른 노드가 `/scan`을 발행하고 있으면 시뮬레이터가 시작을 거부하고, 실행 중에 나타나면 스스로 종료한다. 그래도 `ROS_DOMAIN_ID`를 차와 다르게 두는 것이 안전하다.
 
-관전 모드에는 차를 움직이거나 멈추는 기능이 없다. 내보내는 토픽은 GUI의 **Set initial pose**를 썼을 때의 `/initialpose` 하나뿐이다. 달리는 중에 쓰면 추정 위치가 튀어서 조향도 튈 수 있다.
+관전 모드에는 차를 움직이거나 멈추는 기능이 없다. 차에 보내는 것은 GUI의 **Set initial pose**로 잡은 위치 하나뿐이다. 달리는 중에 쓰면 추정 위치가 튀어서 조향도 튈 수 있으니 차를 세우고 쓴다.
+
+| 위치 추정 | Set initial pose가 하는 일 | 찍은 위치의 오차 |
+|---|---|---|
+| MCL (AMCL, `particle_filter`) | `/initialpose` 발행 | 달리기 시작하면 MCL이 스스로 줄인다 |
+| Cartographer | 돌던 trajectory를 끝내고 그 위치에서 새로 시작 | 보내기 전에 라이다를 맵에 맞춰 보정한다 (약 0.6 m, 20° 안에서) |
+
+Cartographer에서는 GUI를 켜는 PC에 `cartographer_ros_msgs`가 있어야 하고, 설정 파일(`.lua`)의 경로를 알아야 한다. 같은 PC에서 돌고 있으면 자동으로 찾는다. 차에서 돌고 있으면 **차 안의 경로**를 준다. 경로가 틀리면 Cartographer가 종료될 수 있으니 차를 켤 때 쓰는 파일과 똑같이 적는다.
+
+```bash
+ros2 launch f1tenth_sym watch.launch.py cartographer_config:=/차/안의/경로/localization.lua
+```
 
 라이다 드라이버만 켜도 된다. 위치 추정이 없으면 차 앞쪽을 위로 두고 라이다가 보는 그대로 그린다. 차가 맵의 어디에 있는지 모르는 상태라 맵은 숨긴다.
 
@@ -54,6 +65,7 @@ ros2 launch f1tenth_sym watch.launch.py
 - 위치: `/tf`의 `map → … → base_link`를 따라간다. Cartographer, AMCL, slam_toolbox, `particle_filter`가 모두 이렇게 보낸다. TF가 없으면 `map` 프레임의 `Odometry`나 `PoseWithCovarianceStamped`를 찾아 쓰고, `pose_topic`을 주면 그 토픽만 쓴다
 - 구독: `/odom`(실제 속도), `/scan`, `/ackermann_cmd`(차에 들어간 명령), `/drive`, `/teleop`, `/sensors/core`(배터리, 모터 오류), `/map`, `/tf_static`. `/scan`, `/map`, `/drive`, `/odom`이 없고 같은 타입의 토픽이 하나뿐이면 그것을 쓴다. 여러 개라 고를 수 없으면 `odom_topic`, `scan_topic`, `command_topic`, `drive_topic`, `map_topic` 인자로 정한다. 나머지는 [config/watch.yaml](config/watch.yaml)
 - 실차에서는 정답 위치를 아무도 모른다. 위치 추정이 깨졌는지는 위치가 튄 횟수, 끊긴 시간, 라이다가 맵과 맞는 비율로 판단한다. 똑같이 생긴 복도로 잘못 잡히면 라이다도 맞아 보일 수 있다
+- 차를 손으로 들어 옮기면 바퀴가 돌지 않아서 위치 추정이 이동을 모른다. 스캔이 맵과 어긋나 보이고 `LiDAR does not match the map`이 뜨면, 위치를 다시 잡은 뒤에 주행시킨다
 - 차가 보낸 값만 보여준다. 끊긴 값은 빈칸이 되고, 재는 센서가 없는 값(실제 조향각, 미끄럼각, 충돌)은 항상 빈칸이다
 - 위치 메시지에 `child_frame_id`가 없으면 라이다 위치로 본다(f1tenth `particle_filter`의 방식). 직접 만든 위치 추정 노드가 뒤축 위치를 보낸다면 `child_frame_id`를 `base_link`로 채우거나 `pose_frame:=base_link`로 실행한다
 - 배터리와 모터 오류를 보려면 GUI를 켜는 PC에도 `vesc_msgs`가 빌드되어 있어야 한다
@@ -96,7 +108,7 @@ ros2 launch f1tenth_sym sim.launch.py topics:=car
 - `/map`과 `map → base_link`는 내보내지 않는다. 위치 추정 노드나 map_server가 해야 한다
 - 알고리즘은 추정한 위치만 보고 달린다. 추정이 틀리면 차도 틀리게 달리고, GUI에는 진짜 차와 알고리즘이 믿는 차가 함께 나온다
 - 정답은 채점용으로 `/ego_racecar/odom`에만 나온다. 알고리즘이 이 토픽을 쓰면 안 된다
-- `/initialpose`는 차를 옮기지 않는다. 위치 추정 노드에게 알려주는 토픽으로만 쓰인다. GUI의 **Set initial pose**는 차를 옮기고 같은 위치를 이 토픽으로도 알린다. Cartographer는 이 토픽을 듣지 않는다
+- `/initialpose`는 차를 옮기지 않는다. 위치 추정 노드에게 알려주는 토픽으로만 쓰인다. GUI의 **Set initial pose**는 차를 옮기고 같은 위치를 위치 추정에도 알린다. Cartographer에도 된다
 - 오차는 위치 추정이 시뮬레이터와 같은 `map` 좌표를 쓸 때만 맞다. 같은 yaml에서 만든 맵을 쓴다. 새 맵을 만들 때는 원점이 출발한 자리가 되므로, 맵 yaml에 `start_pose: [0.17145, 0.0, 0.0]`을 넣어 뒤축을 (0, 0)에 두고 시작한다
 - IMU 토픽은 없다. Cartographer는 `TRAJECTORY_BUILDER_2D.use_imu_data = false`로 쓴다
 - 라이다 주기와 위치는 `lidar.rate_hz`, `lidar.mount`를 차에 맞춘다

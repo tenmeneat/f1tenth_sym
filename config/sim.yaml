@@ -13,6 +13,7 @@ f1tenth_sym:
     host: 127.0.0.1        # 0.0.0.0이면 네트워크의 누구나 조작할 수 있다 (인증 없음)
     port: 8080
     gui_rate_hz: 30.0
+    cartographer_config: ""     # Set initial pose를 Cartographer에 쓸 때 그 .lua 파일의 경로. 같은 PC에서 돌면 비워 둔다
     localization_topic: '' # 예: /pf/pose/odom. ego의 정답 위치를 위치추정 노드 대신 발행한다 (gym에서만)
 
     start_line_half_width: 1.5

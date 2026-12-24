@@ -1,4 +1,4 @@
-"""Show a real car or a rosbag in the GUI. Listens only, never publishes to the car."""
+"""Show a real car or a rosbag in the GUI. Never sends commands to the car."""
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -9,7 +9,8 @@ from launch_ros.actions import Node
 
 OVERRIDES = {'host': str, 'port': int, 'web_dir': str, 'pose_topic': str, 'scan_topic': str,
              'drive_topic': str, 'map_topic': str, 'base_frame': str, 'pose_frame': str,
-             'odom_topic': str, 'command_topic': str}
+             'odom_topic': str, 'command_topic': str,
+             'cartographer_config': str}
 
 
 def start(context):

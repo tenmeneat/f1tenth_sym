@@ -78,9 +78,14 @@ def wall_points(frame, grid):
                         (row + 0.5) * info.resolution, limit=6000)
 
 
-def scan_points(frame, scan):
+def scan_ranges(scan):
+    """Ranges in metres, NaN where nothing came back."""
     r = np.asarray(scan.ranges, dtype=np.float64)
-    r = np.where((r > 0.0) & (r >= scan.range_min) & (r < scan.range_max), r, np.nan)
+    return np.where((r > 0.0) & (r >= scan.range_min) & (r < scan.range_max), r, np.nan)
+
+
+def scan_points(frame, scan):
+    r = scan_ranges(scan)
     a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
     return place_points(frame, r * np.cos(a), r * np.sin(a))
 

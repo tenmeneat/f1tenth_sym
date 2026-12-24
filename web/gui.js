@@ -67,7 +67,7 @@ const handlers = {
     document.querySelectorAll('[data-cmd]').forEach(e => { e.hidden = !can(e.dataset.cmd); });
     drawTopics(); drawPlace(); drawLaps(); drawCars(); drawHud();
   },
-  map(m) { if (!mapInfo || mapInfo.name !== m.name) trail = []; const again = mapInfo && mapInfo.name === m.name; mapInfo = m; loadMap(m, again); drawMaps(); },
+  map(m) { mapAt = performance.now(); if (!mapInfo || mapInfo.name !== m.name) trail = []; const again = mapInfo && mapInfo.name === m.name; mapInfo = m; loadMap(m, again); drawMaps(); },
   state(m) {
     const c = m.cars[0], old = state && state.cars[0];
     if (state && m.time < state.time) { trail = []; trace = []; }
@@ -257,19 +257,35 @@ function drawLaps() {
   box.append(t);
 }
 // How well the LiDAR fits the map at the position the car reports: the only check there is on the real
-// car, where nobody knows the true position. Share of beams that end within 0.2 m of a wall, out of those that end where the map is known.
-const OFF_M = 0.5, OFF_RAD = 0.35, MATCH = 0.6; let match = null, lidarAt = null;
-setInterval(() => {
-  const s = state && state.scan; match = null; if (!s || !grid || !mapInfo || !state.cars[0].pose) return;
-  const { k, w, h } = grid.levels[0], R = mapInfo.resolution, n = Math.max(1, Math.ceil(0.2 / R)), [ox, oy, oa] = mapInfo.origin, c = Math.cos(oa), d = Math.sin(oa); let all = 0, near = 0;
+// car, where nobody knows the true position. A beam fits when it ends within 0.2 m of a wall. It does not
+// when it ends on free ground, went through a wall to somewhere else, or starts where a finished map knows nothing.
+// Otherwise, ending on unknown ground (SLAM has not been there yet) proves nothing and is left out.
+// Beams count by the length of wall they cover, or a car touching a wall would see little else than that wall.
+const OFF_M = 0.5, OFF_RAD = 0.35, MATCH = 0.6; let match = null, lidarAt = null, mapAt = 0;
+function nearWalls(k, w, h, n) { // every cell within n cells of a wall
+  const a = new Uint8Array(w * h), b = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) { let to = -1; for (let x = 0; x < w; x++) if (!k[y * w + x]) { for (let i = Math.max(to + 1, x - n); i <= Math.min(w - 1, x + n); i++) a[y * w + i] = 1; to = Math.min(w - 1, x + n); } }
+  for (let x = 0; x < w; x++) { let to = -1; for (let y = 0; y < h; y++) if (a[y * w + x]) { for (let i = Math.max(to + 1, y - n); i <= Math.min(h - 1, y + n); i++) b[i * w + x] = 1; to = Math.min(h - 1, y + n); } }
+  return b;
+}
+const FAR = 3;
+function fitOf(s, g, R, [ox, oy, oa], finished) {
+  const { k, w, h } = g, near = g.near || (g.near = nearWalls(k, w, h, Math.max(1, Math.ceil(0.2 / R)))), c = Math.cos(oa), d = Math.sin(oa);
+  const cell = (x, y) => { const u = Math.floor((c * (x - ox) + d * (y - oy)) / R), v = h - 1 - Math.floor((-d * (x - ox) + c * (y - oy)) / R); return u >= 0 && v >= 0 && u < w && v < h ? v * w + u : -1; };
+  const [x, y, yaw] = s.pose; let lost = finished, all = 0, fits = 0, n0 = 0;
+  for (const p of [0, 1, -1]) for (const q of [0, 1, -1]) { const i = cell(x + p * R, y + q * R); if (i >= 0 && k[i] === 2) lost = false; }
   for (let i = 0; i < s.ranges_mm.length; i += 4) {
-    if (s.ranges_mm[i] === null) continue; const a = s.pose[2] + s.angle_min + i * s.angle_increment, X = s.pose[0] + s.ranges_mm[i] / 1000 * Math.cos(a) - ox, Y = s.pose[1] + s.ranges_mm[i] / 1000 * Math.sin(a) - oy;
-    const u = Math.floor((c * X + d * Y) / R), v = h - 1 - Math.floor((-d * X + c * Y) / R); let hit = false;
-    find: for (let y = Math.max(0, v - n); y <= Math.min(h - 1, v + n); y++) for (let x = Math.max(0, u - n); x <= Math.min(w - 1, u + n); x++) if (!k[y * w + x]) { hit = true; break find; }
-    // Where the map knows nothing (SLAM has not been there yet) a beam proves nothing.
-    if (hit) near++; if (hit || (u >= 0 && v >= 0 && u < w && v < h && k[v * w + u] === 2)) all++;
+    if (s.ranges_mm[i] === null) continue;
+    const r = s.ranges_mm[i] / 1000, a = yaw + s.angle_min + i * s.angle_increment, e = Math.cos(a), f = Math.sin(a), n = Math.ceil(2 * r / R); let wall = false, through = false;
+    for (let j = 0; j < n && !through; j++) { const q = cell(x + r * e * j / n, y + r * f * j / n); if (q >= 0 && !k[q]) wall = true; else if (wall && (q < 0 || !near[q])) through = true; }
+    const q = cell(x + r * e, y + r * f), hit = q >= 0 && near[q];
+    if (!(hit || through || lost || (q >= 0 && k[q] === 2))) continue;
+    n0++; const m = Math.min(r, FAR); all += m; if (hit && !through) fits += m;
   }
-  if (all > 20) match = near / all;
+  return n0 > 20 ? fits / all : null;
+}
+setInterval(() => {
+  const s = state && state.scan; match = s && grid && mapInfo && state.cars[0].pose ? fitOf(s, grid.levels[0], mapInfo.resolution, mapInfo.origin, performance.now() - mapAt > 5000) : null; // SLAM keeps sending new maps
 }, 250);
 const FAULT = { 1: 'voltage too high', 2: 'voltage too low', 3: 'motor driver', 4: 'too much current', 5: 'controller too hot', 6: 'motor too hot' };
 function drawCars() {

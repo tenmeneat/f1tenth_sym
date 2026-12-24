@@ -1,28 +1,26 @@
-"""Start the unmodified f1tenth_gym_ros simulation together with the web backend."""
+"""Start the simulator. Arguments left empty fall back to the config file."""
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+OVERRIDES = {'map': str, 'num_agents': int, 'host': str, 'port': int, 'web_dir': str,
+             'maps_dir': str}
 
 
-def include(package, name, args):
-    path = os.path.join(get_package_share_directory(package), 'launch', name)
-    return IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(path),
-        launch_arguments={k: LaunchConfiguration(k) for k in args}.items())
+def start(context):
+    given = {name: LaunchConfiguration(name).perform(context) for name in OVERRIDES}
+    overrides = {name: OVERRIDES[name](value) for name, value in given.items() if value}
+    return [Node(package='f1tenth_sym', executable='sim', name='f1tenth_sym', output='screen',
+                 parameters=[LaunchConfiguration('config').perform(context), overrides])]
 
 
 def generate_launch_description():
-    return LaunchDescription([
-        DeclareLaunchArgument('config', default_value='sim.yaml'),
-        DeclareLaunchArgument('num_agent', default_value=''),
-        DeclareLaunchArgument('open_foxglove', default_value='false'),
-        DeclareLaunchArgument('host', default_value='127.0.0.1'),
-        DeclareLaunchArgument('port', default_value='8080'),
-        DeclareLaunchArgument('web_dir', default_value=''),
-        include('f1tenth_gym_ros', 'gym_bridge_launch.py', ['config', 'num_agent', 'open_foxglove']),
-        include('f1tenth_web_bridge', 'bridge.launch.py', ['host', 'port', 'web_dir']),
-    ])
+    config = os.path.join(get_package_share_directory('f1tenth_sym'), 'config', 'sim.yaml')
+    return LaunchDescription(
+        [DeclareLaunchArgument('config', default_value=config)]
+        + [DeclareLaunchArgument(name, default_value='') for name in OVERRIDES]
+        + [OpaqueFunction(function=start)])

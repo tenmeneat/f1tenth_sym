@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from f1tenth_web_bridge.laps import LapTimer
+from f1tenth_sym.laps import LapTimer
 
 
 def circle(timer, laps, period=10.0, radius=5.0, t0=0.0, dt=0.01):
@@ -28,21 +28,13 @@ def test_counts_laps_with_interpolated_time():
     assert t.current == pytest.approx(5.0, abs=0.02)
 
 
-def test_pause_is_not_counted():
-    t = make()
-    end = circle(t, 0.5)
-    for i in range(1, 501):  # second half, resumed 60 s later
-        a = math.pi + math.pi * i / 499
-        t.update(end + 60 + i * 0.01, 5 * math.cos(a), 5 * math.sin(a))
-    assert t.laps[0]['time'] == pytest.approx(10.0, abs=0.05)
-
-
-def test_teleport_drops_lap_in_progress():
+def test_abort_drops_lap_in_progress():
     t = make()
     circle(t, 0.5)
     assert t.current is not None
-    t.update(5.02, 5.0, -0.5)
+    t.abort()
     assert t.current is None
+    t.update(5.02, 5.0, -0.1)
     t.update(5.03, 5.0, 0.1)  # crosses: a new lap starts, none is completed
     assert t.laps == [] and t.current is not None
 

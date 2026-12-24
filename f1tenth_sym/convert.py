@@ -48,7 +48,7 @@ def color_out(c):
 def scan_ranges_mm(ranges, range_min, range_max):
     """Ranges as integer millimetres; null where the beam has no valid return."""
     r = np.asarray(ranges, dtype=np.float64)
-    ok = np.isfinite(r) & (r >= range_min) & (r <= range_max)
+    ok = np.isfinite(r) & (r >= range_min) & (r < range_max)
     mm = np.rint(np.where(ok, r, 0.0) * 1000).astype(int).tolist()
     return [v if good else None for v, good in zip(mm, ok.tolist())]
 

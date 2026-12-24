@@ -152,7 +152,7 @@ class NoGui(tornado.web.RequestHandler):
 
     def get(self):
         self.set_header('Content-Type', 'text/plain; charset=utf-8')
-        self.finish('f1tenth_web_bridge is running. WebSocket: /ws, map: /api/map.png\n'
+        self.finish('f1tenth_sym is running. WebSocket: /ws, map: /api/map.png\n'
                     'No GUI installed: put index.html in web/ or set web_dir. See docs/PROTOCOL.md\n')
 
 

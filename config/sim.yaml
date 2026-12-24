@@ -1,0 +1,41 @@
+f1tenth_sym:
+  ros__parameters:
+    map: levine            # maps/ 안의 이름 또는 yaml 절대 경로
+    num_agents: 1          # ego 포함 차량 수
+
+    host: 127.0.0.1        # 0.0.0.0이면 네트워크의 누구나 조작할 수 있다 (인증 없음)
+    port: 8080
+    gui_rate_hz: 30.0
+    publish_clock: false   # true면 /clock을 발행하고 메시지 시각도 시뮬 시간을 쓴다
+
+    start_line_half_width: 1.5
+    min_lap_m: 5.0
+
+    lidar:
+      num_beams: 1080
+      angle_min: -2.35619449
+      angle_max: 2.35619449
+      range_min: 0.0
+      range_max: 30.0
+      noise_std: 0.01
+      mount: [0.275, 0.0, 0.0]   # base_link 기준 x, y, yaw
+
+    vehicle:               # f1tenth_gym의 F1TENTH 기본값
+      mu: 1.0489           # 노면 마찰
+      C_Sf: 4.718          # 앞 코너링 강성
+      C_Sr: 5.4562         # 뒤 코너링 강성
+      lf: 0.15875          # 무게중심-앞축
+      lr: 0.17145          # 무게중심-뒤축
+      h: 0.074             # 무게중심 높이
+      m: 3.74
+      I: 0.04712
+      s_min: -0.4189       # 조향각
+      s_max: 0.4189
+      sv_min: -3.2         # 조향 속도
+      sv_max: 3.2
+      v_switch: 7.319
+      a_max: 9.51
+      v_min: -5.0
+      v_max: 20.0
+      width: 0.31
+      length: 0.58

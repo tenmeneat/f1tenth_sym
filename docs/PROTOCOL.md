@@ -1,4 +1,4 @@
-# 백엔드 ↔ GUI 프로토콜 (v1)
+# 시뮬레이터 ↔ GUI 프로토콜 (v1)
 
 - WebSocket: `ws://<host>:8080/ws`, 모든 메시지는 `type` 필드가 있는 JSON
 - 맵 이미지: `GET /api/map.png`
@@ -11,13 +11,18 @@
 
 ### `hello`
 ```json
-{"type":"hello","protocol":1,"rate_hz":30.0,"ego":"ego_racecar"}
+{"type":"hello","protocol":1,"rate_hz":30.0,"ego":"ego_racecar",
+ "vehicle":{"length":0.58,"width":0.31,"wheelbase":0.3302,"max_steer":0.4189,"max_speed":20.0}}
 ```
+차의 `pose`는 무게중심이다. 차체 중심도 거의 같은 위치(6 mm 차이)라서 `pose`를 중심으로 `length` × `width` 사각형을 그리면 된다.
 
-### `map` (맵을 받을 때마다)
+### `map` (접속 시, 맵이 바뀔 때)
 ```json
-{"type":"map","url":"/api/map.png?v=1","width":2048,"height":2048,"resolution":0.05,"origin":[-51.225,-51.225,0.0]}
+{"type":"map","name":"levine","available":["Spielberg","blank","levine","levine_obs"],
+ "url":"/api/map.png?v=1","width":2048,"height":2048,"resolution":0.05,"origin":[-51.225,-51.225,0.0]}
 ```
+`available`은 `load_map`으로 고를 수 있는 맵이다. `url`은 맵이 바뀔 때마다 달라진다.
+
 이미지는 위쪽이 +y다. 흰색 255는 주행 가능, 205는 미확인, 0은 벽.
 `origin`은 이미지 **왼쪽 아래** 모서리의 map 좌표다. origin의 yaw가 0일 때:
 ```js
@@ -28,23 +33,24 @@ py = height - (y - origin[1]) / resolution
 ### `state` (30 Hz)
 ```json
 {
-  "type":"state", "paused":false, "can_pause":true, "can_teleop":true,
+  "type":"state", "time":12.34, "paused":false,
   "cars":[{
     "id":"ego_racecar", "pose":[-6.48,0.1,0.0],
-    "speed":2.0, "speed_lateral":0.0, "yaw_rate":0.0,
-    "command":{"speed":2.0,"steer":0.0,"source":"drive"},
-    "collision":false, "age":0.004,
+    "speed":2.0, "steer":0.05, "yaw_rate":0.3, "slip":0.02,
+    "command":{"speed":2.0,"steer":0.1,"source":"drive"},
+    "collision":false,
     "lap":{"count":2,"last":31.42,"best":30.98,"current":12.3}
   }],
-  "scan":{"car":"ego_racecar","pose":[-6.2,0.1,0.0],"angle_min":-2.356194,"angle_increment":0.00575383,"ranges_mm":[1234,null]}
+  "scan":{"car":"ego_racecar","pose":[-6.2,0.1,0.0],"angle_min":-2.356194,"angle_increment":0.00436741,"ranges_mm":[1234,null]}
 }
 ```
-- `cars[0]`이 ego. 상대는 `opp_racecar`, `opp_racecar2`, ... 순서대로 발견되는 즉시 추가된다
-- `command`: 마지막 명령. 받은 적이 없으면 `null`. `source`는 `drive`(알고리즘) 또는 `cmd_vel`(키보드 조종)
-- `age`: 마지막 odom을 받은 뒤 지난 시간. 일시정지가 아닌데 계속 커지면 시뮬이 멈춘 것
+- `time`: 시뮬 시간. 일시정지 중에는 멈춘다. 랩타임도 이 시간 기준이다
+- `cars[0]`이 ego, 이어서 `opp_racecar`, `opp_racecar2`, ... 순서
+- `speed`, `steer`는 실제 값이고 `command`는 목표값. `source`는 `"drive"`(알고리즘), `"teleop"`(키보드), 아직 명령이 없으면 `null`
+- `slip`: 차체 미끄럼각. 진행 방향은 `yaw + slip`
 - `collision`: 순간값. 누적 기록은 `laps`에 있다
 - `lap.current`: 출발선을 아직 안 지났으면 `null`
-- `scan`: ego만 제공. 스캔이 오기 전에는 `null`. `ranges_mm`의 `null`은 유효 범위 밖
+- `scan`: ego만 제공. `ranges_mm`의 `null`은 유효 범위 밖이거나 최대 거리까지 닿은 것이 없는 빔
 
 빔 `i`의 점:
 ```js
@@ -59,7 +65,7 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
  "cars":[{"id":"ego_racecar","laps":[{"n":1,"time":31.42,"collisions":0}],"collisions":[[-8.0,0.38]]}]}
 ```
 출발선은 `pose`를 중심으로 yaw에 수직인 선이고, yaw 방향으로 지날 때 랩을 센다. 처음에는 ego의 시작 위치다.
-차를 옮기면 진행 중인 랩은 무효가 된다. `collisions`는 충돌 위치 목록이다.
+차를 옮기면 그 차의 진행 중인 랩은 무효가 된다. 맵을 바꾸면 기록이 전부 지워진다. `collisions`는 충돌 위치 목록이다.
 
 ### `topics` (변경 시)
 ```json
@@ -75,7 +81,7 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 | `path` | `points: [[x,y], ...]` |
 | `poses` | `poses: [[x,y,yaw], ...]` |
 | `point` | `point: [x,y]` |
-| `markers` | `markers: [...]` (삭제와 수명은 백엔드가 처리) |
+| `markers` | `markers: [...]` (삭제와 수명은 서버가 처리) |
 | `null` | 표시할 데이터 없음. `error` 확인 |
 
 ```json
@@ -95,19 +101,18 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 
 | 메시지 | 동작 |
 |---|---|
-| `{"type":"place","car":"ego_racecar","x":0,"y":0,"yaw":0}` | 차를 옮기고, 그 위치를 `reset` 위치로 저장 |
+| `{"type":"place","car":"ego_racecar","x":0,"y":0,"yaw":0}` | 차를 옮기고, 그 위치를 `reset` 위치로 저장. 벽이나 맵 밖이면 에러 |
 | `{"type":"reset"}` | 모든 차를 마지막 `place` 위치(없으면 시작 위치)로 |
-| `{"type":"pause","paused":true}` | 일시정지/재개. `can_pause`가 `false`면 에러 |
-| `{"type":"teleop","speed":2.0,"steer":1}` | 키보드 조종. 누르는 동안 0.1초마다 보낸다 |
+| `{"type":"pause","paused":true}` | 일시정지/재개 |
+| `{"type":"load_map","name":"Spielberg"}` | 맵 교체. 모든 차와 기록이 초기화된다. 1~2초 걸릴 수 있다 |
+| `{"type":"teleop","speed":2.0,"steer":0.2}` | 직접 조종. `steer`는 rad, +가 좌회전. `car`를 넣으면 다른 차도 조종 |
 | `{"type":"start_line","x":0,"y":0,"yaw":0}` | 출발선 변경 |
 | `{"type":"clear_laps"}` | 랩과 충돌 기록 삭제 |
 | `{"type":"subscribe","topic":"/raceline"}` / `unsubscribe` | 오버레이 켜기/끄기 (클라이언트별) |
 
-## 원본 시뮬레이터에서 오는 제약
+## 동작 규칙
 
-- `teleop`은 0.4초 동안 안 오거나 연결이 끊기면 자동 정지한다. `steer`는 부호만 쓰이고 조향각은 ±0.3 rad 고정이다 (+가 좌회전).
-- 원본은 마지막 `/drive` 명령을 계속 유지한다. `place`나 `reset` 뒤에도 차는 그 명령대로 계속 달린다. 세우려면 `teleop`을 `speed: 0`으로 보낸다. 알고리즘이 `/drive`를 계속 보내면 다시 움직인다.
-- 원본은 일시정지 중에 위치 변경을 무시한다. 그래서 백엔드가 잠깐 재개했다가 옮긴 뒤 다시 멈춘다(약 0.1초).
-- 차 한 대를 옮기면 원본이 모든 차를 리셋해서 다른 차의 속도도 0이 된다.
-- 랩타임은 odom 타임스탬프 기준이다. PC가 느려 시뮬이 실시간보다 늦으면 랩타임도 길게 나온다. 정확한 비교에는 `sim.yaml`의 `use_sim_time: True`를 쓴다.
-- 맵 교체는 원본이 지원하지 않는다. `sim.yaml`을 바꾸고 시뮬을 재시작해야 한다.
+- `teleop`은 누르는 동안 0.1초마다 보낸다. 0.4초 동안 안 오거나 연결이 끊기면 자동 정지한다. 그동안 그 차로 오는 `/drive`는 무시된다.
+- `place`, `reset` 뒤에는 정지 상태로 시작한다. 알고리즘이 `/drive`를 계속 보내고 있으면 바로 다시 달린다.
+- `/drive`가 끊겨도 마지막 명령은 유지된다 (`f1tenth_gym_ros`와 같다).
+- 일시정지 중에도 `place`, `reset`, `load_map`이 동작한다.

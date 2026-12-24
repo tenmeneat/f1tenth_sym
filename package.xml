@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>f1tenth_web_bridge</name>
+  <name>f1tenth_sym</name>
   <version>0.1.0</version>
-  <description>WebSocket/HTTP backend for a browser GUI on top of f1tenth_gym_ros</description>
+  <description>F1TENTH simulator for ROS 2 with a WebSocket/HTTP interface for a browser GUI</description>
   <maintainer email="maintainer@example.com">f1tenth_sym maintainers</maintainer>
   <license>MIT</license>
 
@@ -10,14 +10,19 @@
   <exec_depend>ackermann_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_msgs</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-numba</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-pil</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
   <exec_depend>python3-tornado</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 

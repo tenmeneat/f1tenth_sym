@@ -1,20 +1,19 @@
 # f1tenth_sym
 
-원본 [f1tenth_gym_ros](https://github.com/f1tenth/f1tenth_gym_ros) 시뮬레이터에 웹 GUI를 붙이기 위한 ROS 2 Humble 백엔드.
-시뮬레이터(물리, LiDAR, 토픽)는 수정하지 않고, 기존 토픽을 WebSocket/HTTP로 중계한다.
+ROS 2 Humble용 F1TENTH 시뮬레이터. 이 레포 하나로 동작하며 `f1tenth_gym`, `f1tenth_gym_ros` 설치가 필요 없다.
+
+- 차량 동역학(single-track, RK4), LiDAR, 충돌 판정은 [f1tenth_gym](https://github.com/f1tenth/f1tenth_gym)의 알고리즘을 가져왔다
+- 토픽 이름은 `f1tenth_gym_ros`와 같아서 기존 알고리즘 노드를 그대로 쓸 수 있다
+- 화면은 웹 GUI로 붙인다. GUI는 아직 없고, 메시지 형식은 [docs/PROTOCOL.md](docs/PROTOCOL.md)에 있다
 
 ```
-팀 알고리즘 노드 ⇄ f1tenth_gym_ros (원본) ⇄ f1tenth_web_bridge (이 레포) ⇄ 브라우저 GUI
+알고리즘 노드 ⇄ ROS 2 토픽 ⇄ f1tenth_sym (시뮬레이터 + 웹 서버) ⇄ WebSocket ⇄ 브라우저 GUI
 ```
-
-GUI는 아직 없다. GUI가 주고받을 메시지 형식은 [docs/PROTOCOL.md](docs/PROTOCOL.md)에 있다.
 
 ## 설치
 
-`f1tenth_gym_ros`의 `dev-humble` 브랜치와 `f1tenth_gym`이 설치된 워크스페이스에서:
-
 ```bash
-cd ~/sim_ws/src && git clone https://github.com/tenmeneat/f1tenth_sym.git
+mkdir -p ~/sim_ws/src && cd ~/sim_ws/src && git clone https://github.com/tenmeneat/f1tenth_sym.git
 ```
 
 ```bash
@@ -27,34 +26,52 @@ colcon build --symlink-install && source install/setup.bash
 
 ## 실행
 
-시뮬레이터와 백엔드를 함께:
-
 ```bash
-ros2 launch f1tenth_web_bridge sim.launch.py num_agent:=2
+ros2 launch f1tenth_sym sim.launch.py map:=levine num_agents:=2
 ```
 
-이미 떠 있는 시뮬레이터에 백엔드만:
+첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `config`.
 
-```bash
-ros2 launch f1tenth_web_bridge bridge.launch.py
-```
+`host`의 기본값은 이 PC에서만 접속되는 `127.0.0.1`이다. `0.0.0.0`으로 열면 인증이 없어서 같은 네트워크의 누구나 조작할 수 있다.
 
-| 인자 | 기본값 | 설명 |
+## 토픽
+
+| 토픽 | 타입 | 방향 |
 |---|---|---|
-| `host` | `127.0.0.1` | 다른 PC나 Docker 밖에서 접속하려면 `0.0.0.0`. 인증이 없어서 같은 네트워크의 누구나 조작할 수 있다 |
-| `port` | `8080` | |
-| `web_dir` | 패키지의 `web/` | 빌드된 GUI 폴더 (`index.html` 필요) |
-| `config`, `num_agent`, `open_foxglove` | 원본과 동일 (`open_foxglove`만 `false`) | `sim.launch.py` 전용, 원본 launch로 전달 |
+| `/scan`, `/opp_scan` | `LaserScan` | 발행 (100 Hz) |
+| `/ego_racecar/odom`, `/opp_racecar/odom` | `Odometry` | 발행 (100 Hz) |
+| `/ego_racecar/opp_odom`, `/opp_racecar/opp_odom` | `Odometry` (상대 차) | 발행 |
+| `/ego_racecar/collision`, `/opp_racecar/collision` | `Bool` | 발행 |
+| `/map`, `/tf`, `/tf_static` | | 발행 |
+| `/drive`, `/opp_drive` | `AckermannDriveStamped` | 구독 |
+| `/initialpose`, `/goal_pose` | ego / 상대 차 위치 지정 | 구독 |
+| `/cmd_vel` | `Twist` (teleop_twist_keyboard) | 구독 |
+| `/pause_sim` | `Bool` | 구독 |
 
-토픽 이름, 전송 주기(`rate_hz`), 출발선 반폭(`start_line_half_width`), 최소 랩 거리(`min_lap_m`)는 `web_bridge` 노드의 ROS 파라미터다.
+세 번째 차부터는 번호가 붙는다: `/opp_drive2`, `/opp_scan2`, `/opp_racecar2/odom`, `/goal_pose2`.
+
+## 맵 추가
+
+ROS map_server 형식의 yaml과 이미지를 `maps/`에 넣고 다시 빌드한다. 시작 위치를 정하려면 yaml에 `start_pose: [x, y, yaw]`를 추가한다. 없으면 (0, 0)에서 가장 가까운 빈 곳에서 시작한다.
 
 ## GUI 붙이기
 
-- 개발 중: Vite 같은 `localhost` 개발 서버에서 `ws://localhost:8080/ws`로 바로 접속된다.
-- 배포: 빌드 결과를 `web/`에 넣고 `colcon build`하거나 `web_dir:=<폴더>`를 준다. `http://localhost:8080`에서 열린다.
+- 개발 중: Vite 같은 `localhost` 개발 서버에서 `ws://localhost:8080/ws`로 바로 접속된다
+- 배포: 빌드 결과를 `web/`에 넣고 `colcon build`하거나 `web_dir:=<폴더>`를 준다. `http://localhost:8080`에서 열린다
+
+## 원본과 다른 점
+
+- 스캔을 물리 스텝마다 한 번(100 Hz)만 발행한다. 원본은 같은 데이터를 250 Hz로 중복 발행한다
+- 충돌해도 차의 방향이 유지된다. 원본 gym은 방향각까지 0으로 초기화한다
+- 위치를 옮기면 마지막 `/drive` 명령이 지워져 정지 상태로 시작한다
+- RViz용 차량 모델(URDF)은 발행하지 않는다
 
 ## 테스트
 
 ```bash
 python3 -m pytest test
 ```
+
+## 라이선스
+
+`f1tenth_sym/engine/dynamics.py`, `lidar.py`는 f1tenth_gym(MIT, [LICENSE.f1tenth_gym](LICENSE.f1tenth_gym))에서, `maps/`는 f1tenth_gym_ros(MIT, [LICENSE.f1tenth_gym_ros](LICENSE.f1tenth_gym_ros))에서 가져왔다.

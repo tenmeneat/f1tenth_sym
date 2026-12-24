@@ -3,7 +3,7 @@ import struct
 from types import SimpleNamespace as NS
 import zlib
 
-from f1tenth_web_bridge import convert as cv
+from f1tenth_sym import convert as cv
 
 
 def marker(id_, action=0, life=0.0, x=1.0, points=()):

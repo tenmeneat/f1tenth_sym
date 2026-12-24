@@ -1,8 +1,6 @@
 """Lap timing and collision counting from poses. No ROS imports."""
 import math
 
-JUMP_M = 1.0        # a larger step between two samples is a teleport, not driving
-PAUSE_GAP_S = 0.2   # odometry stops while the sim is paused; don't count that time
 COLLISION_GAP_S = 1.0
 
 
@@ -15,7 +13,7 @@ class LapTimer:
         self.laps = []
         self.collisions = []
         self._clock = 0.0
-        self._prev = None  # (stamp, x, y)
+        self._prev = None  # (sim time, x, y)
         self._last_hit = -math.inf
         self.abort()
 
@@ -49,21 +47,12 @@ class LapTimer:
         return min((lap['time'] for lap in self.laps), default=None)
 
     def update(self, stamp, x, y):
-        """Feed one pose. Returns True when a lap was completed."""
+        """Feed one pose with its simulation time. Returns True when a lap was completed."""
         prev, self._prev = self._prev, (stamp, x, y)
         if prev is None:
             return False
-        dt = stamp - prev[0]
-        step = math.hypot(x - prev[1], y - prev[2])
-        if step > JUMP_M or dt < 0:
-            self.abort()
-            self._prev = (stamp, x, y)
-            return False
-        if dt > PAUSE_GAP_S:
-            dt = 0.0
-        before = self._clock
-        self._clock += dt
-        self._dist += step
+        before, self._clock = prev[0], stamp
+        self._dist += math.hypot(x - prev[1], y - prev[2])
 
         frac, forward = self._crossing(prev, x, y)
         if frac is None:
@@ -71,7 +60,7 @@ class LapTimer:
         if not forward:
             self._back += 1  # has to be undone before a forward crossing counts again
             return False
-        at = before + frac * dt
+        at = before + frac * (stamp - before)
         if self._started is None:
             self._begin(at)
             return False

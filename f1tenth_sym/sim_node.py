@@ -25,6 +25,7 @@ TELEOP_TIMEOUT_S = 0.4
 DISCOVERY_S = 2.0
 FOREIGN_SCAN = ('another node publishes /scan. If that is the real car, use watch.launch.py; '
                 'otherwise stop it or set another ROS_DOMAIN_ID')
+MAX_LAG_S = 0.1  # further behind than this, time is skipped instead of caught up
 CMD_VEL_STEER = 0.3  # teleop_twist_keyboard only gives a direction, as in f1tenth_gym_ros
 
 
@@ -54,6 +55,7 @@ class SimNode(WebNode):
             mount=tuple(param('lidar.mount', [0.275, 0.0, 0.0])))
 
         self.paused = False
+        self.due = None         # clock time of the next physics step, in ns
         self.teleop = None      # (client, car, deadline)
 
         # The first opponent keeps the unsuffixed names, then opp_racecar2, 3, ...
@@ -81,7 +83,7 @@ class SimNode(WebNode):
         self.create_topics(ego, latched, localization)
         self.enter_map()
 
-        self.create_timer(self.sim.dt, self.step)
+        self.create_timer(self.sim.dt / 2, self.catch_up)
         self.start_timers()
 
     def create_topics(self, ego, latched, localization):
@@ -168,9 +170,27 @@ class SimNode(WebNode):
 
     # ---- simulation -----------------------------------------------------
 
-    def step(self):
+    def catch_up(self):
+        """Run every step that is due. Steps and stamps are both exactly dt apart, so the
+        speed in the messages always matches how far the car moves between them."""
+        now, dt = self.get_clock().now().nanoseconds, round(self.sim.dt * 1e9)
         if self.paused:
+            self.due = None
             return
+        if self.due is None:
+            self.due = now
+        lag = (now - self.due) / 1e9
+        if abs(lag) > MAX_LAG_S:
+            self.get_logger().warn(
+                f'The simulator fell {lag:.2f} s behind real time and skipped it. Results in '
+                'this moment are not reliable: this computer is overloaded or the clock was set.',
+                throttle_duration_sec=2.0)
+            self.due = now
+        while self.due <= now:
+            self.step(Time(nanoseconds=self.due).to_msg())
+            self.due += dt
+
+    def step(self, stamp):
         self.sim.step()
         laps_changed = False
         for car in self.cars.values():
@@ -181,13 +201,12 @@ class SimNode(WebNode):
                 laps_changed |= car.timer.hit(x, y)
         if laps_changed:
             self.send_laps()
-        self.publish_topics()
+        self.publish_topics(stamp)
 
     def now(self):
         return self.get_clock().now().to_msg()
 
-    def publish_topics(self):
-        stamp = self.now()
+    def publish_topics(self, stamp):
         # Same time as the message stamps, so nodes with and without use_sim_time agree.
         self.clock_pub.publish(Clock(clock=stamp))
         cfg = self.sim.lidar
@@ -271,6 +290,10 @@ class SimNode(WebNode):
 
     def place(self, car, pose):
         self.sim.place(car.index, pose)
+        self.stopped(car)
+
+    @staticmethod
+    def stopped(car):
         car.collided = False
         car.source = None
         car.timer.abort()
@@ -344,8 +367,9 @@ class SimNode(WebNode):
         car.home = pose
 
     def cmd_reset(self, msg):
+        self.sim.reset([car.home for car in self.cars.values()])
         for car in self.cars.values():
-            self.place(car, car.home)
+            self.stopped(car)
 
     def cmd_load_map(self, msg):
         if msg['name'] not in list_maps(self.maps_dir):  # also keeps paths out

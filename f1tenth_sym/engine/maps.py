@@ -89,6 +89,8 @@ def load_map(path):
         resolution=resolution,
         origin=tuple(float(v) for v in spec['origin']),
         occupancy=occupancy,
-        distance=resolution * distance_transform_edt(pixels > 128),  # as in f1tenth_gym
+        # The cells /map calls occupied, so a localization node and the physics see one map.
+        distance=resolution * (distance_transform_edt(occupancy != 100) if (occupancy == 100).any()
+                               else np.full(pixels.shape, 1e6)),
         start=None if start is None else tuple(float(v) for v in start),
     )

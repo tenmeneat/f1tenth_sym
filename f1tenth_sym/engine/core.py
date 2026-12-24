@@ -88,12 +88,14 @@ class Simulator:
         self.command = np.zeros((num_cars, 2))  # steer, speed
         self.collision = np.zeros(num_cars, dtype=bool)
         self.scans = np.zeros((num_cars, lidar.num_beams))
+        self.obstacles = {}  # id -> corners
         self.set_map(grid)
 
     # ---- setup ----------------------------------------------------------
 
     def set_map(self, grid):
-        """Switch the map and put every car on a start position."""
+        """Switch the map, remove the obstacles and put every car on a start position."""
+        self.obstacles = {}
         starts = []
         x, y, yaw = grid.start or (*grid.spawn_near(0.0, 0.0), None)
         for i in range(self.num_cars):
@@ -123,18 +125,63 @@ class Simulator:
             raise ValueError('that position is not on free space')
         if self._in_car(car, body):
             raise ValueError('a car is there')
+        if self._in_obstacle(body):
+            raise ValueError('an obstacle is there')
         self._put(car, pose)
         self._sense()
 
+    def add_car(self):
+        """One more car, standing on the closest free spot to the first one."""
+        x, y, yaw = self.pose(0)
+        x, y = self._free_spot(x, y, [self.pose(i)[:2] for i in range(self.num_cars)])
+        pose = (x, y, self._open_heading(self.grid, x, y, yaw))
+        for name in ('state', 'command', 'collision', 'scans'):
+            old = getattr(self, name)
+            setattr(self, name, np.concatenate([old, np.zeros_like(old[:1])]))
+        self.num_cars += 1
+        self.starts.append(pose)
+        self._put(self.num_cars - 1, pose)
+        self._sense()
+        return pose
+
+    def keep_cars(self, count):
+        """Take all cars after the first `count` off the track."""
+        for name in ('state', 'command', 'collision', 'scans', 'starts'):
+            setattr(self, name, getattr(self, name)[:count])
+        self.num_cars = count
+        self._sense()
+
+    def add_obstacle(self, key, pose, length, width):
+        """A box the LiDAR sees and cars run into."""
+        if self.grid.clearance(pose[0], pose[1]) <= 0.0:
+            raise ValueError('that position is not on free space')
+        box = get_vertices(np.array(pose, dtype=np.float64), length, width)
+        if any(bodies_overlap(box, self._body(self.pose(i), 0.05)) for i in range(self.num_cars)):
+            raise ValueError('a car is there')
+        self.obstacles[key] = box
+        self._sense()
+
+    def remove_obstacles(self, keys):
+        for key in keys:
+            self.obstacles.pop(key, None)
+        self._sense()
+
     def reset(self, poses):
-        """Put every car at its pose. One that would stand in an earlier one moves aside."""
+        """Put every car at its pose. One that would stand in an earlier car or in an obstacle
+        moves aside."""
         done = []
         for i, pose in enumerate(poses):
-            if any(bodies_overlap(self._body(pose), self._body(p)) for p in done):
-                pose = (*self.grid.spawn_near(pose[0], pose[1], [p[:2] for p in done]), pose[2])
+            body = self._body(pose)
+            if self._in_obstacle(body) or any(bodies_overlap(body, self._body(p)) for p in done):
+                pose = (*self._free_spot(pose[0], pose[1], [p[:2] for p in done]), pose[2])
             done.append(pose)
             self._put(i, pose)
         self._sense()
+
+    def _free_spot(self, x, y, cars):
+        # A spot is a circle around the car, so keep the whole obstacle out of it.
+        boxes = [(b.mean(axis=0), np.ptp(b, axis=0).max() / 2) for b in self.obstacles.values()]
+        return self.grid.spawn_near(x, y, cars, [(*c, r + self.vehicle.length) for c, r in boxes])
 
     def _put(self, car, pose):
         self.state[car] = 0.0
@@ -190,9 +237,12 @@ class Simulator:
         return any(j != car and bodies_overlap(body, self._body(self.pose(j)))
                    for j in range(self.num_cars))
 
+    def _in_obstacle(self, body):
+        return any(bodies_overlap(body, box) for box in self.obstacles.values())
+
     def _blocked(self, car, pose, gap=0.0):
         body = self._body(pose, gap)
-        return self._in_wall(body) or self._in_car(car, body)
+        return self._in_wall(body) or self._in_car(car, body) or self._in_obstacle(body)
 
     def pose(self, car):
         return tuple(self.state[car, [0, 1, 4]].tolist())
@@ -219,6 +269,8 @@ class Simulator:
             for j in range(self.num_cars):
                 if j != i:
                     ray_cast(np.array(pose), scan, self._angles, bodies[j])
+            for box in self.obstacles.values():
+                ray_cast(np.array(pose), scan, self._angles, box)
             self.collision[i] = self._blocked(i, self.pose(i), COLLISION_GAP)
             if cfg.noise_std > 0:
                 seen = scan < cfg.range_max  # a beam that hits nothing stays at range_max

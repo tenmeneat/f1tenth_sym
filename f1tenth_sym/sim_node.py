@@ -18,9 +18,9 @@ from std_msgs.msg import Bool
 from tf2_msgs.msg import TFMessage
 
 from . import convert as cv
-from .localization import Localization
 from .engine.core import LidarParams, Simulator, VehicleParams
 from .engine.maps import list_maps, load_map
+from .localization import Localization
 from .web_node import run, WebNode
 
 TELEOP_TIMEOUT_S = 0.4
@@ -28,6 +28,8 @@ DISCOVERY_S = 2.0
 FOREIGN_SCAN = ('another node publishes /scan. If that is the real car, use watch.launch.py; '
                 'otherwise stop it or set another ROS_DOMAIN_ID')
 MAX_LAG_S = 0.1  # further behind than this, time is skipped instead of caught up
+OBSTACLE_M = (0.05, 5.0)
+PACE_S = 2.0  # the real time factor and the /drive rate are averages over this
 CMD_VEL_STEER = 0.3  # teleop_twist_keyboard only gives a direction, as in f1tenth_gym_ros
 
 
@@ -49,7 +51,7 @@ class SimNode(WebNode):
             raise ValueError('localization_topic gives away the true position, which '
                              'topics:=car is meant to hide. Use only one of them')
         ego = param('ego_namespace', 'ego_racecar')
-        opp = param('opp_namespace', 'opp_racecar')
+        self.opp = param('opp_namespace', 'opp_racecar')
         num_agents = param('num_agents', 1)
         default = VehicleParams()
         vehicle = VehicleParams(**{k: float(param('vehicle.' + k, v))
@@ -70,17 +72,20 @@ class SimNode(WebNode):
             mount=cv.compose(self.base, self.mount))
 
         self.paused = False
+        self.autostart = param('autostart', False)
+        self.hold = not self.autostart  # /drive is ignored until someone presses Start
+        self.drives = 0
+        self.pace = deque()     # (clock, simulated time, /drive messages)
+        self.obstacles = {}     # id -> {'id', 'pose', 'size'}
+        self.next_obstacle = 1
+        self.own_initial = None
         self.due = None         # clock time of the next physics step, in ns
         self.teleop = None      # (client, car, deadline)
 
         # The first opponent keeps the unsuffixed names, then opp_racecar2, 3, ...
-        names = [ego] + [opp + ('' if i == 1 else str(i)) for i in range(1, num_agents)]
+        names = [ego] + [self.opponent_name(i) for i in range(1, num_agents)]
         self.cars = {n: self.add_car(i, n) for i, n in enumerate(names)}
         self.ego = self.cars[ego]
-        for car in self.cars.values():
-            car.home = None
-            car.source = None  # who gave the last command: 'drive' or 'teleop'
-            car.collided = False
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.get_logger().info('Loading the map and compiling the simulator '
@@ -102,7 +107,7 @@ class SimNode(WebNode):
         self.odom = (0.0, 0.0, 0.0)       # what the wheels say, as in vesc_to_odom
         self.truth = deque(maxlen=300)    # (stamp, true base pose), to judge localization
         self.error = None
-        self.create_topics(ego, latched, localization)
+        self.create_topics(latched, localization)
         self.enter_map()
 
         # Only listens. In gym mode /tf is our own, so there only pose topics are looked at.
@@ -113,43 +118,63 @@ class SimNode(WebNode):
         self.create_timer(self.sim.dt / 2, self.catch_up)
         self.start_timers()
 
-    def create_topics(self, ego, latched, localization):
+    def opponent_name(self, index):
+        return self.opp + ('' if index == 1 else str(index))
+
+    def add_car(self, index, name):
+        car = super().add_car(index, name)
+        car.home = None
+        car.source = None  # who gave the last command: 'drive' or 'teleop'
+        car.collided = False
+        return car
+
+    def create_topics(self, latched, localization):
         self.tf_pub = self.create_publisher(TFMessage, '/tf', 100)
         self.tf_static_pub = self.create_publisher(TFMessage, '/tf_static', latched)
         self.clock_pub = self.create_publisher(Clock, '/clock', 10)
         if self.like_car:
             self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
         for car in self.cars.values():
-            suffix = '' if car.index < 2 else str(car.index)
-            mine = car is self.ego
-            car.scan_pub = self.create_publisher(
-                LaserScan, 'scan' if mine else 'opp_scan' + suffix,
-                qos_profile_sensor_data if self.like_car else 10)
-            car.odom_pubs = [self.create_publisher(Odometry, f'{car.name}/odom', 10)]
-            car.collision_pub = self.create_publisher(Bool, f'{car.name}/collision', 10)
-            if not mine:
-                car.odom_pubs.append(
-                    self.create_publisher(Odometry, f'{ego}/opp_odom{suffix}', 10))
-                self.ego.odom_pubs = getattr(self.ego, 'odom_pubs', []) + [
-                    self.create_publisher(Odometry, f'{car.name}/opp_odom', 10)]
-            self.listen_drive(car, 'drive' if mine else 'opp_drive' + suffix)
-            car.usual_drive = car.drive_sub.topic_name
-            if mine and self.like_car:
-                pass  # /initialpose tells localization where the car is, it does not move it
-            elif mine:
-                self.create_subscription(
-                    PoseWithCovarianceStamped, '/initialpose',
-                    lambda m, c=car: self.on_pose(c, m.pose.pose), 10)
-            else:
-                self.create_subscription(
-                    PoseStamped, '/goal_pose' + suffix,
-                    lambda m, c=car: self.on_pose(c, m.pose), 10)
+            self.create_car_topics(car)
         # True pose in place of a localization node, in the frames such a node would use.
         self.localization_pub = (self.create_publisher(Odometry, localization, 10)
                                  if localization else None)
         self.create_subscription(Twist, '/cmd_vel', self.on_cmd_vel, 10)
         self.create_subscription(Bool, '/pause_sim', self.on_pause, 10)
+        self.send_static_tf()
 
+    def create_car_topics(self, car):
+        ego, mine = self.ego, car is self.ego
+        suffix = '' if car.index < 2 else str(car.index)
+        car.scan_pub = self.create_publisher(
+            LaserScan, 'scan' if mine else 'opp_scan' + suffix,
+            qos_profile_sensor_data if self.like_car else 10)
+        car.odom_pubs = [self.create_publisher(Odometry, f'{car.name}/odom', 10)]
+        car.collision_pub = self.create_publisher(Bool, f'{car.name}/collision', 10)
+        if not mine:
+            car.odom_pubs.append(
+                self.create_publisher(Odometry, f'{ego.name}/opp_odom{suffix}', 10))
+            car.ego_pub = self.create_publisher(Odometry, f'{car.name}/opp_odom', 10)
+            ego.odom_pubs.append(car.ego_pub)
+        self.listen_drive(car, 'drive' if mine else 'opp_drive' + suffix)
+        car.usual_drive = car.drive_sub.topic_name
+        car.pose_sub = None
+        if not mine:
+            car.pose_sub = self.create_subscription(
+                PoseStamped, '/goal_pose' + suffix,
+                lambda m, c=car: self.on_pose(c, m.pose), 10)
+        elif not self.like_car:  # there it only tells localization where the car is
+            car.pose_sub = self.create_subscription(
+                PoseWithCovarianceStamped, '/initialpose', self.on_initial_pose, 10)
+
+    def destroy_car_topics(self, car):
+        self.ego.odom_pubs.remove(car.ego_pub)
+        for pub in (*car.odom_pubs, car.ego_pub, car.scan_pub, car.collision_pub):
+            self.destroy_publisher(pub)
+        for sub in (car.drive_sub, car.pose_sub):
+            self.destroy_subscription(sub)
+
+    def send_static_tf(self):
         self.tf_static_pub.publish(TFMessage(transforms=[
             self.transform(Time().to_msg(), self.frame(c, 'base_link'), self.frame(c, 'laser'),
                            self.mount)
@@ -366,7 +391,8 @@ class SimNode(WebNode):
             car.source = source
 
     def on_drive(self, car, msg):
-        if self.teleop and self.teleop[1] is car:
+        self.drives += car is self.ego
+        if self.hold or self.teleop and self.teleop[1] is car:
             return  # the person at the keyboard wins
         self.drive(car, msg.drive.speed, msg.drive.steering_angle, 'drive')
 
@@ -383,6 +409,10 @@ class SimNode(WebNode):
             self.place(car, target)
         except ValueError as e:
             self.get_logger().warn(f'Cannot place {car.name}: {e}')
+
+    def on_initial_pose(self, msg):
+        if msg.header.stamp != self.own_initial:  # from RViz, not from our own GUI
+            self.on_pose(self.ego, msg.pose.pose)
 
     def on_pause(self, msg):
         self.paused = msg.data
@@ -416,7 +446,8 @@ class SimNode(WebNode):
             })
         cfg = self.sim.lidar
         self.publish_json('state', {
-            'type': 'state', 'time': round(self.sim.time, 3), 'paused': self.paused, 'age': None,
+            'type': 'state', 'time': round(self.sim.time, 3), 'paused': self.paused,
+            'hold': self.hold, 'sim': self.pace_out(), 'age': None,
             'cars': cars,
             'scan': {'car': self.ego.name, 'pose': cv.pose_out(self.sim.lidar_pose(0)),
                      'mount': cv.pose_out(cfg.mount), 'angle_min': cv.num(cfg.angle_min, 6),
@@ -425,6 +456,29 @@ class SimNode(WebNode):
                                                     cfg.range_max)},
             'from': self.sources(),
         }, sticky=False)
+
+    def pace_out(self):
+        """Simulated per real second (1.0 is right) and how often /drive arrives."""
+        now = time.monotonic()
+        if self.paused:
+            self.pace.clear()
+        else:
+            self.pace.append((now, self.sim.time, self.drives))
+            while now - self.pace[0][0] > PACE_S:
+                self.pace.popleft()
+        if not self.pace or now - self.pace[0][0] < PACE_S / 2:
+            return {'rate': None, 'drive_hz': None}
+        t, sim, drives = self.pace[0]
+        return {'rate': round((self.sim.time - sim) / (now - t), 3),
+                'drive_hz': round((self.drives - drives) / (now - t))}
+
+    def send_obstacles(self):
+        self.publish_json('obstacles', {
+            'type': 'obstacles', 'obstacles': list(self.obstacles.values())})
+
+    def attach(self, loop, hub):
+        super().attach(loop, hub)
+        self.send_obstacles()
 
     def sources(self):
         """The topics that carry the values in this message, by their real names."""
@@ -490,14 +544,76 @@ class SimNode(WebNode):
         self.sim.reset([car.home for car in self.cars.values()])
         for car in self.cars.values():
             self.stopped(car)
+        self.paused = False
+        self.hold = not self.autostart
+
+    def cmd_start(self, msg):
+        self.hold = False
+
+    def cmd_initial_pose(self, msg):
+        """Put the car there and tell localization, so that both agree."""
+        pose = self.pose_arg(msg)
+        self.place(self.ego, pose)
+        self.own_initial = self.tell_localization(cv.compose(pose, self.base))
+
+    def cmd_opponent(self, msg):
+        if not isinstance(msg['on'], bool):
+            raise ValueError("'on' must be true or false")
+        if msg['on'] == (len(self.cars) > 1):
+            return
+        if msg['on']:
+            pose = self.sim.add_car()
+            car = self.add_car(1, self.opponent_name(1))
+            car.home = pose
+            car.timer.set_line(self.start_line)
+            self.cars[car.name] = car
+            self.create_car_topics(car)
+        else:
+            if self.teleop and self.teleop[1] is not self.ego:
+                self.stop_teleop()
+            for car in list(self.cars.values())[1:]:
+                self.destroy_car_topics(car)
+                del self.cars[car.name]
+            self.sim.keep_cars(1)
+        self.send_static_tf()
+        self.send_laps()
+        self.discover()
+
+    def cmd_add_obstacle(self, msg):
+        pose, size = self.pose_arg(msg), msg['size']
+        if not isinstance(size, list) or len(size) != 3:
+            raise ValueError("'size' must be [x, y, z] in metres")
+        size = [self.number(dict(size=v), 'size') for v in size]
+        low, high = OBSTACLE_M
+        if not all(low <= v <= high for v in size):
+            raise ValueError(f'size must be between {low} and {high:g} m')
+        key = self.next_obstacle
+        self.sim.add_obstacle(key, pose, size[0], size[1])
+        self.next_obstacle += 1
+        self.obstacles[key] = {'id': key, 'pose': cv.pose_out(pose), 'size': size}
+        self.send_obstacles()
+
+    def cmd_remove_obstacle(self, msg):
+        if self.obstacles.pop(msg['id'], None) is None:
+            raise ValueError(f"no obstacle {msg['id']!r}")
+        self.sim.remove_obstacles([msg['id']])
+        self.send_obstacles()
+
+    def cmd_clear_obstacles(self, msg):
+        self.sim.remove_obstacles(list(self.obstacles))
+        self.obstacles.clear()
+        self.send_obstacles()
 
     def cmd_load_map(self, msg):
         if msg['name'] not in list_maps(self.maps_dir):  # also keeps paths out
             raise ValueError(f"no map {msg['name']!r}")
         self.sim.set_map(self.read_map(msg['name']))
         self.teleop = None
+        self.hold = not self.autostart
+        self.obstacles.clear()
         self.enter_map()
         self.send_map()
+        self.send_obstacles()
         self.send_laps()
 
     def cmd_teleop(self, msg):

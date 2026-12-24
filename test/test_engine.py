@@ -205,3 +205,36 @@ def test_walls_are_the_occupied_cells_of_the_map():
     for name in list_maps(MAPS):
         g = load_map(os.path.join(MAPS, name + '.yaml'))
         assert ((g.distance == 0) == (g.occupancy == 100)).all()
+
+
+def test_box_is_seen_and_stops_the_car(room):
+    s = Simulator(room, lidar=QUIET)
+    s.add_obstacle('a', (8.0, 5.0, 0.0), 0.4, 0.4)
+    assert s.scans[0][540] == pytest.approx(7.8 - 5.275, abs=0.01)
+    s.set_command(0, 3.0, 0.0)
+    for _ in range(200):
+        s.step()
+    assert s.collision[0]
+    front = s.pose(0)[0] + s._body_dx + s.vehicle.length / 2
+    assert front == pytest.approx(7.8, abs=0.01)
+    s.reset([(8.0, 5.0, 0.0)])  # the box stands there now
+    assert not s.collision[0]
+
+
+def test_box_behind_the_car_across_the_wrap(room):
+    s = Simulator(room, lidar=QUIET)
+    # From the left to straight behind: its corners are on both sides of +-180 degrees.
+    s.add_obstacle('a', (4.2, 5.5, 0.0), 0.6, 1.4)
+    exact = (5.0 + 0.275 - 4.5) / math.cos(math.pi - 2.35619449)
+    assert s.scans[0][-1] == pytest.approx(exact, abs=0.01)
+    assert s.scans[0][0] > 5.0
+
+
+def test_cars_are_added_and_removed(room):
+    s = Simulator(room, lidar=QUIET)
+    pose = s.add_car()
+    assert s.num_cars == 2 and s.scans.shape[0] == 2 and s.pose(1) == pose
+    s.step()
+    s.keep_cars(1)
+    s.step()
+    assert s.num_cars == 1 and s.state.shape[0] == 1

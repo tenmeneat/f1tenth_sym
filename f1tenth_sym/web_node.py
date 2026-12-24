@@ -12,7 +12,8 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import PointStamped, PoseArray, PoseStamped
+from geometry_msgs.msg import (PointStamped, PoseArray, PoseStamped,
+                               PoseWithCovarianceStamped)
 from nav_msgs.msg import OccupancyGrid, Path
 import rclpy
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
@@ -88,6 +89,9 @@ class WebNode(Node):
         self.last_topics = None
         self.map_version = 0
         self.start_line = None
+        # Only used when someone sets the initial pose in the GUI. It exists from the start
+        # because a new publisher needs a moment until the others have found it.
+        self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
 
     def param(self, name, default):
         return self.declare_parameter(name, default).value
@@ -189,6 +193,8 @@ class WebNode(Node):
             if name in HIDDEN_TOPICS:
                 continue
             nodes = sorted({i.node_name for i in self.get_publishers_info_by_topic(name)})
+            if name == '/initialpose' and nodes == [self.get_name()]:
+                continue  # nothing is sent on it
             if nodes:  # a topic someone only waits for is not published
                 topics.append({'topic': name, 'msg_type': types[0], 'nodes': nodes})
         if topics != self.last_topics:
@@ -210,6 +216,23 @@ class WebNode(Node):
 
     def on_topics(self, topics):
         """Called every second with {name: type} of the published topics."""
+
+    def tell_localization(self, pose):
+        """Publish the base pose on /initialpose, like the RViz button. Returns its stamp."""
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = 'map'
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.pose.position.x, msg.pose.pose.position.y = pose[0], pose[1]
+        msg.pose.pose.orientation.z = math.sin(pose[2] / 2)
+        msg.pose.pose.orientation.w = math.cos(pose[2] / 2)
+        for i, v in ((0, 0.25), (7, 0.25), (35, 0.0685)):  # what RViz sends
+            msg.pose.covariance[i] = v
+        self.initial_pub.publish(msg)
+        return msg.header.stamp
+
+    def sensor_frame(self, frame_id):
+        """(pose of a sensor frame, True if that is relative to the car and not to the map)."""
+        return self.frame_pose(frame_id), False
 
     @staticmethod
     def where_is(frame_id, localization, pose):
@@ -279,7 +302,11 @@ class WebNode(Node):
                     frame = (0, 0, 0) if m.action in (2, 3) else self.frame_pose(m.header.frame_id)
                     o.markers.apply(m, frame, now)
             else:
-                frame = self.frame_pose(msg.header.frame_id)
+                local = False
+                if isinstance(msg, (LaserScan, PointCloud2)):
+                    frame, local = self.sensor_frame(msg.header.frame_id)
+                else:
+                    frame = self.frame_pose(msg.header.frame_id)
                 if isinstance(msg, Path):
                     pts = cv.points_out(frame, [p.pose.position for p in msg.poses])
                     o.data = {'kind': 'path', 'points': pts}
@@ -297,6 +324,8 @@ class WebNode(Node):
                     o.data = {'kind': 'points', 'points': cv.cloud_points(frame, msg)}
                 else:
                     o.data = {'kind': 'point', 'point': cv.points_out(frame, [msg.point])[0]}
+                if local:
+                    o.data['local'] = True
             o.error = None
         except (LookupError, ValueError) as e:
             o.error = str(e)

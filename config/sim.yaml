@@ -7,6 +7,9 @@ f1tenth_sym:
     # car: 실차 드라이버와 같은 토픽만 준다. 위치는 Cartographer 같은 노드가 직접 찾아야 한다
     topics: gym
 
+    # false면 GUI에서 Start를 누를 때까지 /drive를 무시하고 서 있는다
+    autostart: false
+
     host: 127.0.0.1        # 0.0.0.0이면 네트워크의 누구나 조작할 수 있다 (인증 없음)
     port: 8080
     gui_rate_hz: 30.0

@@ -79,10 +79,10 @@ def circle(node, t0, laps, period=10.0, radius=5.0):
                           a + math.pi / 2))
 
 
-def test_publishes_nothing(node):
+def test_publishes_only_the_initial_pose_button(node):
     topics = {name for name, _ in node.get_publisher_names_and_types_by_node(
         node.get_name(), node.get_namespace())}
-    assert topics <= {'/parameter_events'}
+    assert topics <= {'/parameter_events', '/initialpose'}
 
 
 def test_state_before_any_data(node):
@@ -97,7 +97,8 @@ def test_state_before_any_data(node):
 def test_hello_offers_only_harmless_commands(node):
     hello = sent(node, 'hello')
     assert hello['mode'] == 'watch'
-    assert hello['commands'] == ['clear_laps', 'start_line', 'subscribe', 'unsubscribe']
+    assert hello['commands'] == [
+        'clear_laps', 'initial_pose', 'start_line', 'subscribe', 'unsubscribe']
     node.command({'type': 'teleop', 'speed': 1.0, 'steer': 0.0, 'client': 1})
     node.run_commands()
     assert 'watch mode' in node.hub.replies[0]['message']
@@ -308,3 +309,24 @@ def test_inputs_follow_what_is_published(node):
     assert node.choose({'/my_drive': kind}, kind, '/drive', '/drive', {'/drive'}) == '/my_drive'
     assert node.choose({'/drive': kind}, kind, '/my_drive', '/drive', {'/drive'}) == '/drive'
     assert node.choose({'/a': kind, '/b': kind}, kind, '/drive', '/drive', set()) is None
+
+
+def test_lidar_alone_is_shown_around_the_car(node):
+    """Only the LiDAR driver runs: no position, no map, and a frame nobody describes."""
+    scan = stamped(LaserScan(), 100.0)
+    scan.header.frame_id = 'laser_frame'
+    scan.angle_min, scan.angle_increment = -0.1, 0.1
+    scan.range_max = 25.0
+    scan.ranges = [1.0, 0.0, 3.0]
+    node.on_scan(scan)
+    s = state(node)
+    assert s['cars'][0]['pose'] is None and s['from']['pose'] is None
+    assert s['scan']['local'] and s['scan']['pose'] == [0.27, 0.0, 0.0]
+    assert s['scan']['ranges_mm'] == [1000, None, 3000]
+    node.on_pose(odom(100.0, 5.0))
+    assert not state(node)['scan']['local']
+
+
+def test_initial_pose_needs_a_listener(node):
+    with pytest.raises(ValueError):
+        node.cmd_initial_pose({'x': 0, 'y': 0, 'yaw': 0})

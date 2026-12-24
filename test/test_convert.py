@@ -17,6 +17,7 @@ def marker(id_, action=0, life=0.0, x=1.0, points=()):
 def test_scan_invalid_beams_become_null():
     out = cv.scan_ranges_mm([1.2345, math.inf, math.nan, 0.01, 99.0], 0.05, 25.0)
     assert out == [1234, None, None, None, None]
+    assert cv.scan_ranges_mm([0.0, 2.0], 0.0, 25.0) == [None, 2000]  # 0 is 'no return'
 
 
 def test_png_is_flipped_and_mapped():

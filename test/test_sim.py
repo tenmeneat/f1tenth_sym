@@ -6,6 +6,7 @@ import pytest
 
 rclpy = pytest.importorskip('rclpy')
 
+from ackermann_msgs.msg import AckermannDriveStamped  # noqa: E402
 from geometry_msgs.msg import TransformStamped  # noqa: E402
 from tf2_msgs.msg import TFMessage  # noqa: E402
 
@@ -125,3 +126,73 @@ def test_true_position_cannot_be_mixed_into_car_mode(make):
     with pytest.raises(ValueError):
         make(topics='car', localization_topic='/pf/pose/odom')
     rclpy.shutdown()
+
+
+def drive(node, speed):
+    m = AckermannDriveStamped()
+    m.drive.speed = speed
+    node.on_drive(node.ego, m)
+
+
+def test_waits_for_start_and_after_reset(make):
+    node = make()
+    drive(node, 3.0)
+    run(node, 0.5)
+    assert state(node)['hold'] and node.sim.state[0, 3] == 0.0
+    node.cmd_start({})
+    drive(node, 3.0)
+    run(node, 0.5)
+    assert not state(node)['hold'] and node.sim.state[0, 3] > 1.0
+    node.cmd_reset({})
+    drive(node, 3.0)
+    assert node.hold and node.sim.command[0, 1] == 0.0
+
+
+def test_autostart_needs_no_gui(make):
+    node = make(autostart='true')
+    drive(node, 3.0)
+    assert node.sim.command[0, 1] == 3.0
+
+
+def test_opponent_comes_and_goes(make):
+    node = make()
+    node.cmd_opponent({'on': True})
+    run(node, 0.1)
+    s = state(node)
+    assert [c['id'] for c in s['cars']] == ['ego_racecar', 'opp_racecar']
+    assert ('map', 'opp_racecar/base_link') in links(node)
+    assert math.dist(s['cars'][0]['pose'][:2], s['cars'][1]['pose'][:2]) >= 1.5
+    node.cmd_opponent({'on': False})
+    run(node, 0.1)
+    assert len(state(node)['cars']) == 1
+    assert not [n for n, _ in node.get_publisher_names_and_types_by_node('f1tenth_sym', '')
+                if 'opp' in n]
+    node.cmd_opponent({'on': True})  # and once more
+    run(node, 0.1)
+
+
+def test_obstacles_from_the_gui(make):
+    node = make()
+    node.cmd_place({'car': 'ego_racecar', 'x': 0.0, 'y': 0.0, 'yaw': 0.0})
+    box = {'x': 3.0, 'y': 0.0, 'yaw': 0.0, 'size': [0.4, 0.4, 0.3]}
+    node.cmd_add_obstacle(box)
+    assert json.loads(node.hub.sticky['obstacles'])['obstacles'] == [
+        {'id': 1, 'pose': [3.0, 0.0, 0.0], 'size': [0.4, 0.4, 0.3]}]
+    assert node.sim.scans[0][540] == pytest.approx(3.0 - 0.2 - 0.275, abs=0.06)
+    for bad in ({**box, 'x': 0.0}, {**box, 'size': [9, 1, 1]}, {**box, 'size': 'big'}):
+        with pytest.raises((ValueError, TypeError)):
+            node.cmd_add_obstacle(bad)
+    with pytest.raises(ValueError):
+        node.cmd_initial_pose({'x': 3.0, 'y': 0.0, 'yaw': 0.0})
+    node.cmd_remove_obstacle({'id': 1})
+    assert node.sim.scans[0][540] > 3.5
+
+
+def test_initial_pose_moves_the_car_and_tells_localization(make):
+    node = make(topics='car')
+    node.initial_pub = Catch(node.initial_pub)
+    node.cmd_initial_pose({'x': 1.0, 'y': 0.0, 'yaw': 0.0})
+    assert node.sim.pose(0) == (1.0, 0.0, 0.0)
+    told = node.initial_pub.sent[0]
+    assert told.header.frame_id == 'map'
+    assert told.pose.pose.position.x == pytest.approx(1.0 - 0.17145)

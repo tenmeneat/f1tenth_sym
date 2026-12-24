@@ -53,7 +53,8 @@ def color_out(c):
 def scan_ranges_mm(ranges, range_min, range_max):
     """Ranges as integer millimetres; null where the beam has no valid return."""
     r = np.asarray(ranges, dtype=np.float64)
-    ok = np.isfinite(r) & (r >= range_min) & (r < range_max)
+    # Some drivers send 0 for a beam without a return, even with range_min 0.
+    ok = np.isfinite(r) & (r > 0.0) & (r >= range_min) & (r < range_max)
     mm = np.rint(np.where(ok, r, 0.0) * 1000).astype(int).tolist()
     return [v if good else None for v, good in zip(mm, ok.tolist())]
 
@@ -79,7 +80,7 @@ def wall_points(frame, grid):
 
 def scan_points(frame, scan):
     r = np.asarray(scan.ranges, dtype=np.float64)
-    r = np.where((r >= scan.range_min) & (r < scan.range_max), r, np.nan)
+    r = np.where((r > 0.0) & (r >= scan.range_min) & (r < scan.range_max), r, np.nan)
     a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
     return place_points(frame, r * np.cos(a), r * np.sin(a))
 

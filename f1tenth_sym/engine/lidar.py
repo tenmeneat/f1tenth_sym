@@ -177,8 +177,16 @@ def get_vertices(pose, length, width):
 @njit(cache=True)
 def ray_cast(pose, scan, scan_angles, vertices):
     """Shorten the beams of scan, in place, that hit the car body given by vertices."""
-    first, last = get_blocked_view_indices(pose, vertices, scan_angles)
     ox, oy = pose[0], pose[1]
+    low, high = np.inf, -np.inf
+    for j in range(4):
+        a = np.arctan2(vertices[j, 1] - oy, vertices[j, 0] - ox) - pose[2]
+        a = (a + np.pi) % (2 * np.pi) - np.pi
+        low, high = min(low, a), max(high, a)
+    if high - low > np.pi:  # behind the LiDAR, across the direction where angles wrap
+        first, last = 0, len(scan) - 1
+    else:
+        first, last = get_blocked_view_indices(pose, vertices, scan_angles)
     for i in range(first, last + 1):
         angle = pose[2] + scan_angles[i]
         nx, ny = np.cos(angle + np.pi / 2.0), np.sin(angle + np.pi / 2.0)

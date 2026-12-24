@@ -67,6 +67,7 @@ class WatchNode(WebNode):
         self.poses = deque(maxlen=100)  # (stamp, base pose), to place a scan where it was taken
         self.turn = deque(maxlen=100)   # the same without jumps, for the yaw rate
         self.first_stamp = None
+        self.began = time.monotonic()   # runs until the first position gives the car's clock
         self.scan = None
         self.sent = None                # what reached the motor controller
         self.wish = None                # what the algorithm asks for
@@ -196,6 +197,20 @@ class WatchNode(WebNode):
     def frame_pose(self, frame_id):
         return self.where_is(frame_id, self.where, self.where.pose)
 
+    def sensor_frame(self, frame_id):
+        if self.where.pose is not None:
+            return self.frame_pose(frame_id), False
+        found = self.where.frames.to_map(frame_id.lstrip('/'))
+        if found:
+            return found[0], False
+        return self.where.mount(frame_id), True
+
+    def cmd_initial_pose(self, msg):
+        pose = self.pose_arg(msg)
+        if self.count_subscribers('/initialpose') == 0:
+            raise ValueError('no running node uses /initialpose. Cartographer does not')
+        self.tell_localization(pose)
+
     # ---- commands from the GUI ------------------------------------------
 
     def cmd_start_line(self, msg):
@@ -216,12 +231,17 @@ class WatchNode(WebNode):
 
     def scan_out(self):
         s = self.scan if self.fresh('scan') else None
-        if s is None or not self.poses:
+        if s is None:
             return None
-        stamp = seconds(s.header.stamp)
-        pose = min(self.poses, key=lambda p: abs(p[0] - stamp))[1]
+        # Without localization nobody knows where the car is, but the LiDAR still sees what it
+        # sees: then everything is relative to the car, x ahead and y left.
+        pose = (0.0, 0.0, 0.0)
+        if self.poses:
+            stamp = seconds(s.header.stamp)
+            pose = min(self.poses, key=lambda p: abs(p[0] - stamp))[1]
         mount = self.where.mount(s.header.frame_id)
-        return {'car': self.ego.name, 'pose': cv.pose_out(cv.compose(pose, mount)),
+        return {'car': self.ego.name, 'local': not self.poses,
+                'pose': cv.pose_out(cv.compose(pose, mount)),
                 'mount': cv.pose_out(mount),
                 'angle_min': cv.num(s.angle_min, 6),
                 'angle_increment': cv.num(s.angle_increment, 8),
@@ -277,7 +297,8 @@ class WatchNode(WebNode):
         self.seen['pose'] = self.where.heard
         self.publish_json('state', {
             'type': 'state',
-            'time': round(self.poses[-1][0] - self.first_stamp, 3) if self.poses else 0.0,
+            'time': round(self.poses[-1][0] - self.first_stamp, 3) if self.poses
+            else round(now - self.began, 3),
             'paused': False,
             'age': {k: None if t is None else round(now - t, 2) for k, t in self.seen.items()},
             'cars': [{

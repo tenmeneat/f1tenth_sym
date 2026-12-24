@@ -38,8 +38,9 @@ class GridMap:
             return float(self.distance[row, col])
         return -1.0
 
-    def spawn_near(self, x, y, taken=(), gap=1.5):
-        """Closest spot to (x, y) that is clear of walls and of the taken positions."""
+    def spawn_near(self, x, y, taken=(), circles=(), gap=1.5):
+        """Closest spot to (x, y) that is clear of walls, `gap` away from the taken positions
+        and outside the circles (x, y, radius)."""
         rows, cols = np.nonzero(self.distance >= SPAWN_CLEARANCE_M)
         lx, ly = (cols + 0.5) * self.resolution, (rows + 0.5) * self.resolution
         c, s = math.cos(self.origin[2]), math.sin(self.origin[2])
@@ -48,6 +49,8 @@ class GridMap:
         ok = np.ones(len(px), dtype=bool)
         for tx, ty in taken:
             ok &= np.hypot(px - tx, py - ty) >= gap
+        for tx, ty, radius in circles:
+            ok &= np.hypot(px - tx, py - ty) >= radius
         if not ok.any():
             raise ValueError(f"no free space for a car in map '{self.name}'")
         px, py = px[ok], py[ok]

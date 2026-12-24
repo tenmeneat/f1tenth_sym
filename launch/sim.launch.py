@@ -8,7 +8,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 OVERRIDES = {'map': str, 'num_agents': int, 'host': str, 'port': int, 'web_dir': str,
-             'maps_dir': str}
+             'maps_dir': str, 'localization_topic': str}
 
 
 def start(context):

@@ -6,7 +6,7 @@ f1tenth_sym:
     host: 127.0.0.1        # 0.0.0.0이면 네트워크의 누구나 조작할 수 있다 (인증 없음)
     port: 8080
     gui_rate_hz: 30.0
-    publish_clock: false   # true면 /clock을 발행하고 메시지 시각도 시뮬 시간을 쓴다
+    localization_topic: '' # 예: /pf/pose/odom. ego의 정답 위치를 위치추정 노드 대신 발행한다
 
     start_line_half_width: 1.5
     min_lap_m: 5.0

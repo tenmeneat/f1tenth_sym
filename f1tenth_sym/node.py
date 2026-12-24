@@ -83,7 +83,7 @@ class SimNode(Node):
         self.web_dir = param('web_dir', '') or os.path.join(share, 'web')
         self.maps_dir = param('maps_dir', '') or os.path.join(share, 'maps')
         self.rate = param('gui_rate_hz', 30.0)
-        self.sim_clock = param('publish_clock', False)
+        localization = param('localization_topic', '')
         self.half_width = param('start_line_half_width', 1.5)
         self.min_lap_m = param('min_lap_m', 5.0)
         ego = param('ego_namespace', 'ego_racecar')
@@ -124,7 +124,7 @@ class SimNode(Node):
                                '(the first start takes longer)...')
         self.sim = Simulator(self.read_map(param('map', 'levine')), num_agents, vehicle, lidar)
         self.sim.step()  # compile everything before the clock starts
-        self.create_topics(ego, latched)
+        self.create_topics(ego, latched, localization)
         self.enter_map()
 
         self.create_timer(self.sim.dt, self.step)
@@ -133,10 +133,10 @@ class SimNode(Node):
         self.create_timer(OVERLAY_PERIOD_S, self.guard(self.send_overlays))
         self.create_timer(1.0, self.guard(self.discover))
 
-    def create_topics(self, ego, latched):
+    def create_topics(self, ego, latched, localization):
         self.tf_pub = self.create_publisher(TFMessage, '/tf', 100)
         self.tf_static_pub = self.create_publisher(TFMessage, '/tf_static', latched)
-        self.clock_pub = self.create_publisher(Clock, '/clock', 10) if self.sim_clock else None
+        self.clock_pub = self.create_publisher(Clock, '/clock', 10)
         for car in self.cars.values():
             suffix = '' if car.index < 2 else str(car.index)
             mine = car is self.ego
@@ -160,6 +160,9 @@ class SimNode(Node):
                 self.create_subscription(
                     PoseStamped, '/goal_pose' + suffix,
                     lambda m, c=car: self.on_pose(c, m.pose), 10)
+        # True pose in place of a localization node, in the frames such a node would use.
+        self.localization_pub = (self.create_publisher(Odometry, localization, 10)
+                                 if localization else None)
         self.create_subscription(Twist, '/cmd_vel', self.on_cmd_vel, 10)
         self.create_subscription(Bool, '/pause_sim', self.on_pause, 10)
 
@@ -253,14 +256,12 @@ class SimNode(Node):
         self.publish_topics()
 
     def now(self):
-        if self.sim_clock:
-            return Time(nanoseconds=round(self.sim.time * 1e9)).to_msg()
         return self.get_clock().now().to_msg()
 
     def publish_topics(self):
         stamp = self.now()
-        if self.clock_pub:
-            self.clock_pub.publish(Clock(clock=stamp))
+        # Same time as the message stamps, so nodes with and without use_sim_time agree.
+        self.clock_pub.publish(Clock(clock=stamp))
         cfg = self.sim.lidar
         transforms = []
         for car in self.cars.values():
@@ -278,6 +279,9 @@ class SimNode(Node):
             odom.twist.twist.angular.z = yaw_rate
             for pub in car.odom_pubs:
                 pub.publish(odom)
+            if car is self.ego and self.localization_pub:
+                odom.child_frame_id = 'base_link'
+                self.localization_pub.publish(odom)
 
             scan = LaserScan()
             scan.header.stamp = stamp

@@ -30,7 +30,7 @@ colcon build --symlink-install && source install/setup.bash
 ros2 launch f1tenth_sym sim.launch.py map:=levine num_agents:=2
 ```
 
-첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `config`.
+첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `localization_topic`, `config`.
 
 `host`의 기본값은 이 PC에서만 접속되는 `127.0.0.1`이다. `0.0.0.0`으로 열면 인증이 없어서 같은 네트워크의 누구나 조작할 수 있다.
 
@@ -42,7 +42,7 @@ ros2 launch f1tenth_sym sim.launch.py map:=levine num_agents:=2
 | `/ego_racecar/odom`, `/opp_racecar/odom` | `Odometry` | 발행 (100 Hz) |
 | `/ego_racecar/opp_odom`, `/opp_racecar/opp_odom` | `Odometry` (상대 차) | 발행 |
 | `/ego_racecar/collision`, `/opp_racecar/collision` | `Bool` | 발행 |
-| `/map`, `/tf`, `/tf_static` | | 발행 |
+| `/map`, `/tf`, `/tf_static`, `/clock` | | 발행 |
 | `/drive`, `/opp_drive` | `AckermannDriveStamped` | 구독 |
 | `/initialpose`, `/goal_pose` | ego / 상대 차 위치 지정 | 구독 |
 | `/cmd_vel` | `Twist` (teleop_twist_keyboard) | 구독 |
@@ -50,9 +50,13 @@ ros2 launch f1tenth_sym sim.launch.py map:=levine num_agents:=2
 
 세 번째 차부터는 번호가 붙는다: `/opp_drive2`, `/opp_scan2`, `/opp_racecar2/odom`, `/goal_pose2`.
 
+`/clock`은 메시지 시각과 같은 값이라 `use_sim_time`을 켠 노드와 끈 노드를 섞어 써도 된다.
+
+위치추정 노드 없이 돌리려면 `localization_topic:=/pf/pose/odom`을 준다. ego의 정답 위치가 그 토픽으로 나온다. 위치추정 노드를 함께 띄울 때는 쓰지 않는다 (같은 토픽에 두 노드가 발행하게 된다).
+
 ## 맵 추가
 
-ROS map_server 형식의 yaml과 이미지를 `maps/`에 넣고 다시 빌드한다. 시작 위치를 정하려면 yaml에 `start_pose: [x, y, yaw]`를 추가한다. 없으면 (0, 0)에서 가장 가까운 빈 곳에서 시작한다.
+ROS map_server 형식의 yaml과 이미지를 `maps/`에 넣고 다시 빌드한다. 다른 폴더의 맵은 `map:=/절대/경로/map.yaml`로 바로 열 수 있다. 시작 위치를 정하려면 yaml에 `start_pose: [x, y, yaw]`를 추가한다. 없으면 (0, 0)에서 가장 가까운 빈 곳에서 시작한다.
 
 ## GUI 붙이기
 

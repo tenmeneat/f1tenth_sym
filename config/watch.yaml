@@ -1,0 +1,25 @@
+f1tenth_sym:
+  ros__parameters:
+    host: 127.0.0.1        # 0.0.0.0이면 같은 네트워크의 다른 PC에서도 볼 수 있다
+    port: 8080
+    gui_rate_hz: 30.0
+
+    pose_topic: /pf/pose/odom   # map 프레임의 위치 (Odometry)
+    scan_topic: /scan
+    drive_topic: /drive
+    map_topic: /map
+
+    base_frame: base_link       # pose_topic이 가리키는 프레임
+    lidar_mount: [0.27, 0.0, 0.0]   # /tf_static에 라이다 위치가 없을 때만 쓴다 (x, y, yaw)
+
+    # start_line: [0.0, 0.0, 0.0]   # x, y, yaw. 없으면 처음 받은 차 위치를 쓴다
+    start_line_half_width: 1.5
+    min_lap_m: 5.0
+
+    vehicle:                    # GUI에 그릴 차 크기
+      length: 0.58
+      width: 0.31
+      wheelbase: 0.33
+      center_offset: 0.165      # base_frame에서 차체 중심까지 앞쪽 거리 (뒤축 기준이면 축거의 절반)
+      max_steer: 0.41
+      max_speed: 10.0

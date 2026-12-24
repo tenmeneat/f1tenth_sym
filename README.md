@@ -4,6 +4,7 @@ ROS 2 Humble용 F1TENTH 시뮬레이터. 이 레포 하나로 동작하며 `f1te
 
 - 차량 동역학(single-track, RK4), LiDAR, 충돌 판정은 [f1tenth_gym](https://github.com/f1tenth/f1tenth_gym)의 알고리즘을 가져왔다
 - 토픽 이름은 `f1tenth_gym_ros`와 같아서 기존 알고리즘 노드를 그대로 쓸 수 있다
+- 실차 주행이나 rosbag을 같은 화면으로 보는 **관전 모드**가 있다
 - 화면은 웹 GUI로 붙인다. GUI는 아직 없고, 메시지 형식은 [docs/PROTOCOL.md](docs/PROTOCOL.md)에 있다
 
 ```
@@ -34,7 +35,24 @@ ros2 launch f1tenth_sym sim.launch.py map:=levine num_agents:=2
 
 `host`의 기본값은 이 PC에서만 접속되는 `127.0.0.1`이다. `0.0.0.0`으로 열면 인증이 없어서 같은 네트워크의 누구나 조작할 수 있다.
 
-## 토픽
+## 관전 모드 (실차, rosbag)
+
+```bash
+ros2 launch f1tenth_sym watch.launch.py
+```
+
+**실차가 켜진 네트워크에서는 `sim.launch.py`를 쓰지 않는다.** 시뮬레이터는 가짜 `/scan`, `/map`, `/tf`를 발행해서 차의 알고리즘을 속인다. 다른 노드가 `/scan`을 발행하고 있으면 시뮬레이터가 시작을 거부하고, 실행 중에 나타나면 스스로 종료한다. 그래도 `ROS_DOMAIN_ID`를 차와 다르게 두는 것이 안전하다.
+
+관전 모드는 듣기만 한다. 차를 움직이거나 멈추는 기능은 없다.
+
+- 보는 PC의 `ROS_DOMAIN_ID`와 `RMW_IMPLEMENTATION`을 차와 똑같이 맞춘다
+- 구독: `/pf/pose/odom`(위치), `/scan`, `/drive`, `/map`, `/tf_static`. 이름이 다르면 `pose_topic`, `scan_topic`, `drive_topic`, `map_topic` 인자로 바꾼다. 나머지는 [config/watch.yaml](config/watch.yaml)
+- 상대 차 검출, 레이싱 라인은 `Marker`, `Path` 토픽을 오버레이로 켜서 본다. 전용 메시지만 나오는 토픽은 볼 수 없다
+- 랩타임은 위치 메시지의 시각으로 잰다. 출발선은 처음 받은 차 위치이고, GUI나 `start_line` 설정으로 바꾼다. 위치가 튀거나 1초 넘게 끊기면 그 랩은 버린다
+- 조향각, 미끄럼각, 충돌은 실차에서 측정하는 토픽이 없어 표시되지 않는다
+- rosbag은 `ros2 bag play <폴더>`로 틀면 된다. 녹화할 때 위 토픽들이 들어 있어야 한다
+
+## 시뮬레이터 토픽
 
 | 토픽 | 타입 | 방향 |
 |---|---|---|

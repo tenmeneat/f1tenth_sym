@@ -1,0 +1,161 @@
+import json
+import math
+
+import pytest
+
+rclpy = pytest.importorskip('rclpy')
+
+from ackermann_msgs.msg import AckermannDriveStamped  # noqa: E402
+from geometry_msgs.msg import TransformStamped  # noqa: E402
+from nav_msgs.msg import OccupancyGrid, Odometry  # noqa: E402
+from sensor_msgs.msg import LaserScan  # noqa: E402
+from tf2_msgs.msg import TFMessage  # noqa: E402
+
+from f1tenth_sym.watch_node import WatchNode  # noqa: E402
+
+
+class FakeHub:
+
+    def __init__(self):
+        self.sticky = {}
+        self.replies = []
+
+    def publish(self, key, text, sticky=True):
+        self.sticky[key] = text
+
+    def set_map(self, png, text):
+        self.publish('map', text)
+
+    def reply(self, client, text):
+        self.replies.append(json.loads(text))
+
+
+class FakeLoop:
+
+    def add_callback(self, fn, *args):
+        fn(*args)
+
+
+@pytest.fixture
+def node():
+    rclpy.init()
+    n = WatchNode()
+    n.attach(FakeLoop(), FakeHub())
+    yield n
+    n.destroy_node()
+    rclpy.shutdown()
+
+
+def sent(node, key):
+    return json.loads(node.hub.sticky[key])
+
+
+def state(node):
+    node.send_state()
+    return sent(node, 'state')
+
+
+def stamped(msg, t):
+    msg.header.stamp.sec = int(t)
+    msg.header.stamp.nanosec = int(round((t - int(t)) * 1e9))
+    return msg
+
+
+def odom(t, x, y=0.0, yaw=0.0, v=0.0):
+    m = stamped(Odometry(), t)
+    m.pose.pose.position.x, m.pose.pose.position.y = x, y
+    m.pose.pose.orientation.z = math.sin(yaw / 2)
+    m.pose.pose.orientation.w = math.cos(yaw / 2)
+    m.twist.twist.linear.x = v
+    return m
+
+
+def circle(node, t0, laps, period=10.0, radius=5.0):
+    """Drive circles that start on the start line, heading along +y at (radius, 0)."""
+    for i in range(int(laps * period / 0.05)):
+        a = 2 * math.pi * i * 0.05 / period
+        node.on_pose(odom(t0 + i * 0.05, radius * math.cos(a), radius * math.sin(a),
+                          a + math.pi / 2))
+
+
+def test_publishes_nothing(node):
+    topics = {name for name, _ in node.get_publisher_names_and_types_by_node(
+        node.get_name(), node.get_namespace())}
+    assert topics <= {'/parameter_events'}
+
+
+def test_state_before_any_data(node):
+    s = state(node)
+    assert s['cars'][0]['pose'] is None and s['scan'] is None
+    assert s['age'] == {'pose': None, 'scan': None, 'command': None}
+    assert sent(node, 'laps')['start_line'] is None
+    assert 'map' not in node.hub.sticky
+
+
+def test_hello_offers_only_harmless_commands(node):
+    hello = sent(node, 'hello')
+    assert hello['mode'] == 'watch'
+    assert hello['commands'] == ['clear_laps', 'start_line', 'subscribe', 'unsubscribe']
+    node.command({'type': 'teleop', 'speed': 1.0, 'steer': 0.0, 'client': 1})
+    node.run_commands()
+    assert 'watch mode' in node.hub.replies[0]['message']
+
+
+def test_scan_is_placed_where_it_was_taken(node):
+    t = TransformStamped()
+    t.header.frame_id, t.child_frame_id = 'base_link', 'laser'
+    t.transform.translation.x = 0.3
+    t.transform.rotation.w = 1.0
+    node.on_static_tf(TFMessage(transforms=[t]))
+    for i in range(5):
+        node.on_pose(odom(100 + i * 0.025, i * 0.2, v=8.0))
+    scan = stamped(LaserScan(), 100.05)
+    scan.header.frame_id = 'laser'
+    scan.range_max = 10.0
+    scan.ranges = [1.0, 20.0, math.inf]
+    node.on_scan(scan)
+    cmd = AckermannDriveStamped()
+    cmd.drive.speed = 7.5
+    node.on_drive(cmd)
+    s = state(node)
+    assert s['scan']['pose'] == [0.7, 0.0, 0.0]
+    assert s['scan']['ranges_mm'] == [1000, None, None]
+    assert s['cars'][0]['speed'] == 8.0 and s['cars'][0]['command']['speed'] == 7.5
+    assert s['time'] == 0.1 and s['age']['pose'] < 1
+
+
+def test_map(node):
+    m = OccupancyGrid()
+    m.info.width, m.info.height, m.info.resolution = 2, 1, 0.05
+    m.data = [0, 100]
+    node.on_map(m)
+    node.on_map(m)  # the same map again must not make the GUI reload it
+    out = sent(node, 'map')
+    assert (out['url'], out['resolution'], out['available']) == ('/api/map.png?v=1', 0.05, [])
+
+
+def test_laps_from_message_time(node):
+    circle(node, 1000.0, 3.1)
+    laps = sent(node, 'laps')['cars'][0]['laps']
+    assert [lap['time'] for lap in laps] == pytest.approx([10.0] * 3, abs=0.06)
+
+
+def test_gap_and_bag_restart_drop_the_lap(node):
+    circle(node, 1000.0, 2.5)
+    n = len(node.ego.timer.laps)
+    node.on_pose(odom(1030.0, 0.0, -5.0))   # 5 s without data
+    assert node.ego.timer.current is None
+    node.on_pose(odom(1030.05, 5.0, -0.01))
+    circle(node, 1000.0, 0.5)               # the bag starts over
+    assert len(node.ego.timer.laps) == n
+    assert state(node)['time'] == pytest.approx(4.95)
+
+
+def test_start_line_follows_the_first_correction_only(node):
+    node.on_pose(odom(1.0, 0.0))
+    node.on_pose(odom(1.05, 30.0))  # the operator set the initial pose
+    assert sent(node, 'laps')['start_line']['pose'][0] == 30.0
+    node.command({'type': 'start_line', 'x': 1, 'y': 2, 'yaw': 0, 'client': 1})
+    node.run_commands()
+    node.on_pose(odom(1.10, 0.0))
+    assert sent(node, 'laps')['start_line']['pose'] == [1.0, 2.0, 0.0]

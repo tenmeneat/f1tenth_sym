@@ -1,91 +1,43 @@
-"""ROS 2 node: runs the simulator, speaks the f1tenth_gym_ros topics, feeds the web GUI.
-
-The simulator and all ROS work live on the executor thread, all web work on the tornado
-thread. They only meet in SimNode.command() (web -> ROS queue) and SimNode._send().
-"""
+"""ROS 2 node: runs the simulator and speaks the f1tenth_gym_ros topics."""
 import array
-import json
 import math
 import os
-import queue
-import sys
-import threading
 import time
 
 from ackermann_msgs.msg import AckermannDriveStamped
-from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import (PointStamped, PoseArray, PoseStamped,
-                               PoseWithCovarianceStamped, TransformStamped, Twist)
-from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from geometry_msgs.msg import (PoseStamped, PoseWithCovarianceStamped, TransformStamped,
+                               Twist)
+from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
-from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool
 from tf2_msgs.msg import TFMessage
-import tornado.ioloop
-from visualization_msgs.msg import Marker, MarkerArray
 
 from . import convert as cv
 from .engine.core import LidarParams, Simulator, VehicleParams
 from .engine.maps import list_maps, load_map
-from .laps import LapTimer
-from .server import Hub, make_app
+from .web_node import run, WebNode
 
-PROTOCOL = 1
-OVERLAY_TYPES = {
-    'nav_msgs/msg/Path': Path,
-    'visualization_msgs/msg/Marker': Marker,
-    'visualization_msgs/msg/MarkerArray': MarkerArray,
-    'geometry_msgs/msg/PoseArray': PoseArray,
-    'geometry_msgs/msg/PoseStamped': PoseStamped,
-    'geometry_msgs/msg/PointStamped': PointStamped,
-}
-OVERLAY_PERIOD_S = 0.1
 TELEOP_TIMEOUT_S = 0.4
+DISCOVERY_S = 2.0
+FOREIGN_SCAN = ('another node publishes /scan. If that is the real car, use watch.launch.py; '
+                'otherwise stop it or set another ROS_DOMAIN_ID')
 CMD_VEL_STEER = 0.3  # teleop_twist_keyboard only gives a direction, as in f1tenth_gym_ros
 
 
-class Car:
+class SimNode(WebNode):
 
-    def __init__(self, index, name, timer):
-        self.index = index
-        self.name = name
-        self.timer = timer
-        self.home = None
-        self.source = None     # who gave the last command: 'drive' or 'teleop'
-        self.collided = False
-
-
-class Overlay:
+    MODE = 'sim'
 
     def __init__(self):
-        self.sub = None
-        self.data = None
-        self.error = None
-        self.markers = None
-        self.dirty = False
-
-
-class SimNode(Node):
-
-    def __init__(self):
-        super().__init__('f1tenth_sym')
-
-        def param(name, default):
-            return self.declare_parameter(name, default).value
-        share = get_package_share_directory('f1tenth_sym')
-        self.host = param('host', '127.0.0.1')
-        self.port = param('port', 8080)
-        self.web_dir = param('web_dir', '') or os.path.join(share, 'web')
-        self.maps_dir = param('maps_dir', '') or os.path.join(share, 'maps')
-        self.rate = param('gui_rate_hz', 30.0)
+        super().__init__()
+        started = time.monotonic()
+        param = self.param
+        self.maps_dir = param('maps_dir', '') or os.path.join(self.share, 'maps')
         localization = param('localization_topic', '')
-        self.half_width = param('start_line_half_width', 1.5)
-        self.min_lap_m = param('min_lap_m', 5.0)
         ego = param('ego_namespace', 'ego_racecar')
         opp = param('opp_namespace', 'opp_racecar')
         num_agents = param('num_agents', 1)
@@ -101,37 +53,36 @@ class SimNode(Node):
             noise_std=param('lidar.noise_std', 0.01),
             mount=tuple(param('lidar.mount', [0.275, 0.0, 0.0])))
 
-        self.loop = None
-        self.hub = None
-        self.commands = queue.SimpleQueue()
-        self.overlays = {}
-        self.wanted = set()
-        self.last_topics = None
         self.paused = False
-        self.map_version = 0
         self.teleop = None      # (client, car, deadline)
-        self.start_line = None
 
         # The first opponent keeps the unsuffixed names, then opp_racecar2, 3, ...
         names = [ego] + [opp + ('' if i == 1 else str(i)) for i in range(1, num_agents)]
-        self.cars = {n: Car(i, n, LapTimer(self.half_width, self.min_lap_m))
-                     for i, n in enumerate(names)}
+        self.cars = {n: self.add_car(i, n) for i, n in enumerate(names)}
         self.ego = self.cars[ego]
+        for car in self.cars.values():
+            car.home = None
+            car.source = None  # who gave the last command: 'drive' or 'teleop'
+            car.collided = False
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.map_pub = self.create_publisher(OccupancyGrid, 'map', latched)
         self.get_logger().info('Loading the map and compiling the simulator '
                                '(the first start takes longer)...')
         self.sim = Simulator(self.read_map(param('map', 'levine')), num_agents, vehicle, lidar)
         self.sim.step()  # compile everything before the clock starts
+        # Fake scans must never reach a real car, so give discovery time to find one.
+        while time.monotonic() - started < DISCOVERY_S:
+            if self.count_publishers('scan'):
+                break
+            time.sleep(0.05)
+        if self.count_publishers('scan'):
+            raise ValueError(FOREIGN_SCAN)
+        self.map_pub = self.create_publisher(OccupancyGrid, 'map', latched)
         self.create_topics(ego, latched, localization)
         self.enter_map()
 
         self.create_timer(self.sim.dt, self.step)
-        self.create_timer(0.02, self.guard(self.run_commands))
-        self.create_timer(1.0 / self.rate, self.guard(self.send_state))
-        self.create_timer(OVERLAY_PERIOD_S, self.guard(self.send_overlays))
-        self.create_timer(1.0, self.guard(self.discover))
+        self.start_timers()
 
     def create_topics(self, ego, latched, localization):
         self.tf_pub = self.create_publisher(TFMessage, '/tf', 100)
@@ -171,35 +122,12 @@ class SimNode(Node):
             self.transform(Time().to_msg(), c.name + '/base_link', c.name + '/laser', mount)
             for c in self.cars.values()]))
 
-    def guard(self, fn):
-        """One malformed message must not take the whole simulator down."""
-        def run(*args):
-            try:
-                fn(*args)
-            except Exception as e:  # noqa: BLE001
-                if not rclpy.ok():
-                    raise
-                self.get_logger().error(f'{fn.__name__}: {e!r}', throttle_duration_sec=5.0)
-        return run
-
-    # ---- web side -------------------------------------------------------
-
-    def attach(self, loop, hub):
-        self.loop = loop
-        self.hub = hub
-        self.send_map()
-        self.send_laps()
-
-    def command(self, msg):
-        """Called on the tornado thread."""
-        self.commands.put(msg)
-
-    def _send(self, fn, *args):
-        self.loop.add_callback(fn, *args)
-
-    def publish_json(self, key, msg, sticky=True):
-        self._send(self.hub.publish, key,
-                   json.dumps(msg, separators=(',', ':'), allow_nan=False), sticky)
+    def discover(self):
+        if self.count_publishers('scan') > 1:  # a car joined after we started
+            self.get_logger().fatal(f'Stopping: {FOREIGN_SCAN}')
+            rclpy.shutdown()
+            return
+        super().discover()
 
     # ---- map ------------------------------------------------------------
 
@@ -215,11 +143,8 @@ class SimNode(Node):
             car.home = start
             car.source = None
             car.timer.clear()
-        self.start_line = self.sim.starts[0]
-        for car in self.cars.values():
-            car.timer.set_line(self.start_line)
+        self.set_start_line(self.sim.starts[0])
         g = self.sim.grid
-        self.map_version += 1
         msg = OccupancyGrid()
         msg.header.frame_id = 'map'
         msg.header.stamp = self.now()
@@ -232,11 +157,14 @@ class SimNode(Node):
 
     def send_map(self):
         g = self.sim.grid
-        self._send(self.hub.set_map, cv.grid_png(g.occupancy, g.width, g.height), json.dumps({
-            'type': 'map', 'name': g.name, 'available': list_maps(self.maps_dir),
-            'url': f'/api/map.png?v={self.map_version}',
-            'width': g.width, 'height': g.height, 'resolution': g.resolution,
-            'origin': cv.pose_out(g.origin)}))
+        self.publish_map(g.name, list_maps(self.maps_dir), g.occupancy, g.width, g.height,
+                         g.resolution, g.origin)
+
+    def vehicle_info(self):
+        v = self.sim.vehicle
+        return {'length': v.length, 'width': v.width, 'wheelbase': round(v.lf + v.lr, 4),
+                'center_offset': round((v.lf - v.lr) / 2, 4),
+                'max_steer': v.s_max, 'max_speed': v.v_max}
 
     # ---- simulation -----------------------------------------------------
 
@@ -354,7 +282,6 @@ class SimNode(Node):
         for car in self.cars.values():
             _, _, steer, v, _, yaw_rate, slip = self.sim.state[car.index].tolist()
             cmd_steer, cmd_speed = self.sim.command[car.index].tolist()
-            tm = car.timer
             cars.append({
                 'id': car.name, 'pose': cv.pose_out(self.sim.pose(car.index)),
                 'speed': cv.num(v), 'steer': cv.num(steer),
@@ -362,12 +289,12 @@ class SimNode(Node):
                 'command': {'speed': cv.num(cmd_speed), 'steer': cv.num(cmd_steer),
                             'source': car.source},
                 'collision': car.collided,
-                'lap': {'count': len(tm.laps), 'last': tm.last, 'best': tm.best,
-                        'current': None if tm.current is None else round(tm.current, 3)},
+                'lap': self.lap_info(car.timer),
             })
         cfg = self.sim.lidar
         self.publish_json('state', {
-            'type': 'state', 'time': round(self.sim.time, 3), 'paused': self.paused, 'cars': cars,
+            'type': 'state', 'time': round(self.sim.time, 3), 'paused': self.paused, 'age': None,
+            'cars': cars,
             'scan': {'car': self.ego.name, 'pose': cv.pose_out(self.sim.lidar_pose(0)),
                      'angle_min': cv.num(cfg.angle_min, 6),
                      'angle_increment': cv.num(cfg.increment, 8),
@@ -375,55 +302,8 @@ class SimNode(Node):
                                                     cfg.range_max)},
         }, sticky=False)
 
-    def send_laps(self):
-        self.publish_json('laps', {
-            'type': 'laps',
-            'start_line': {'pose': cv.pose_out(self.start_line), 'half_width': self.half_width},
-            'cars': [{'id': c.name, 'laps': c.timer.laps, 'collisions': c.timer.collisions}
-                     for c in self.cars.values()],
-        })
-
-    # ---- overlays -------------------------------------------------------
-
-    def discover(self):
-        topics = []
-        for name, types in self.get_topic_names_and_types():
-            for t in types:
-                if t in OVERLAY_TYPES and self.count_publishers(name) > 0:
-                    topics.append({'topic': name, 'msg_type': t})
-        topics.sort(key=lambda t: t['topic'])
-        if topics != self.last_topics:
-            self.last_topics = topics
-            self.publish_json('topics', {'type': 'topics', 'topics': topics})
-        self.sync_overlays()
-
-    def sync_overlays(self):
-        types = {t['topic']: t['msg_type'] for t in self.last_topics or []}
-        for topic in list(self.overlays):
-            if topic not in self.wanted:
-                self.destroy_subscription(self.overlays.pop(topic).sub)
-                self._send(self.hub.forget, 'overlay:' + topic)
-        for topic in self.wanted:
-            if topic in self.overlays or topic not in types:
-                continue  # an unknown topic is retried on every discovery round
-            # Ask only for what every publisher offers, otherwise DDS never connects us.
-            offers = [i.qos_profile for i in self.get_publishers_info_by_topic(topic)]
-            reliable = all(q.reliability == ReliabilityPolicy.RELIABLE for q in offers)
-            latched = all(q.durability == DurabilityPolicy.TRANSIENT_LOCAL for q in offers)
-            qos = QoSProfile(
-                depth=10,
-                reliability=ReliabilityPolicy.RELIABLE if reliable
-                else ReliabilityPolicy.BEST_EFFORT,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL if latched
-                else DurabilityPolicy.VOLATILE)
-            overlay = Overlay()
-            cls = OVERLAY_TYPES[types[topic]]
-            overlay.sub = self.create_subscription(
-                cls, topic, self.guard(lambda m, o=overlay: self.on_overlay(o, m)), qos)
-            self.overlays[topic] = overlay
-
     def frame_pose(self, frame_id):
-        """Pose of a frame in the map. Covers the frames the simulator defines."""
+        """Covers the frames the simulator defines."""
         frame = frame_id.lstrip('/')
         if frame == 'map':
             return (0.0, 0.0, 0.0)
@@ -436,84 +316,18 @@ class SimNode(Node):
         raise LookupError(f"frame '{frame_id}' is not known; use map, "
                           f'{self.ego.name}/base_link or {self.ego.name}/laser')
 
-    def on_overlay(self, o, msg):
-        o.dirty = True
-        try:
-            if isinstance(msg, (Marker, MarkerArray)):
-                o.markers = o.markers or cv.MarkerStore()
-                now = time.monotonic()
-                for m in msg.markers if isinstance(msg, MarkerArray) else [msg]:
-                    frame = (0, 0, 0) if m.action in (2, 3) else self.frame_pose(m.header.frame_id)
-                    o.markers.apply(m, frame, now)
-            else:
-                frame = self.frame_pose(msg.header.frame_id)
-                if isinstance(msg, Path):
-                    pts = cv.points_out(frame, [p.pose.position for p in msg.poses])
-                    o.data = {'kind': 'path', 'points': pts}
-                elif isinstance(msg, PoseArray):
-                    poses = [cv.pose_out(cv.compose(frame, cv.pose2d(p))) for p in msg.poses]
-                    o.data = {'kind': 'poses', 'poses': poses}
-                elif isinstance(msg, PoseStamped):
-                    pose = cv.pose_out(cv.compose(frame, cv.pose2d(msg.pose)))
-                    o.data = {'kind': 'poses', 'poses': [pose]}
-                else:
-                    o.data = {'kind': 'point', 'point': cv.points_out(frame, [msg.point])[0]}
-            o.error = None
-        except LookupError as e:
-            o.error = str(e)
-
-    def send_overlays(self):
-        now = time.monotonic()
-        for topic, o in self.overlays.items():
-            if o.markers and o.markers.expire(now):
-                o.dirty = True
-            if not o.dirty:
-                continue
-            o.dirty = False
-            data = ({'kind': 'markers', 'markers': o.markers.items()} if o.markers
-                    else o.data or {'kind': None})
-            self.publish_json('overlay:' + topic,
-                              {'type': 'overlay', 'topic': topic, 'error': o.error, **data})
-
     # ---- commands from the GUI ------------------------------------------
 
     def run_commands(self):
-        while True:
-            try:
-                msg = self.commands.get_nowait()
-            except queue.Empty:
-                break
-            handler = getattr(self, 'cmd_' + str(msg.get('type')), None)
-            try:
-                if handler is None:
-                    raise ValueError(f"unknown type {msg.get('type')!r}")
-                handler(msg)
-            except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
-                text = f'missing field {e}' if isinstance(e, KeyError) else str(e)
-                self._send(self.hub.reply, msg.get('client'), json.dumps(
-                    {'type': 'error', 'command': str(msg.get('type')), 'message': text}))
+        super().run_commands()
         if self.teleop and time.monotonic() > self.teleop[2]:
             self.stop_teleop()
-
-    @staticmethod
-    def number(msg, key):
-        v = msg[key]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ValueError(f"'{key}' must be a finite number")
-        return float(v)
-
-    def pose_arg(self, msg):
-        return tuple(self.number(msg, k) for k in ('x', 'y', 'yaw'))
 
     def car_arg(self, name):
         car = self.cars.get(str(name))
         if car is None:
             raise ValueError(f'no car {name!r}')
         return car
-
-    def cmd_overlays(self, msg):
-        self.wanted = set(msg['topics'])
-        self.sync_overlays()
 
     def cmd_disconnect(self, msg):
         if self.teleop and self.teleop[0] == msg['client']:
@@ -542,17 +356,6 @@ class SimNode(Node):
         self.send_map()
         self.send_laps()
 
-    def cmd_start_line(self, msg):
-        self.start_line = self.pose_arg(msg)
-        for car in self.cars.values():
-            car.timer.set_line(self.start_line)
-        self.send_laps()
-
-    def cmd_clear_laps(self, msg):
-        for car in self.cars.values():
-            car.timer.clear()
-        self.send_laps()
-
     def cmd_teleop(self, msg):
         speed, steer = self.number(msg, 'speed'), self.number(msg, 'steer')
         car = self.car_arg(msg.get('car', self.ego.name))
@@ -568,47 +371,7 @@ class SimNode(Node):
 
 
 def main():
-    rclpy.init()
-    try:
-        node = SimNode()
-    except (OSError, ValueError, KeyError) as e:
-        rclpy.logging.get_logger('f1tenth_sym').fatal(f'Cannot start: {e}')
-        sys.exit(1)
-    loop = tornado.ioloop.IOLoop.current()
-    hub = Hub(node.command)
-    v = node.sim.vehicle
-    hub.sticky['hello'] = json.dumps({
-        'type': 'hello', 'protocol': PROTOCOL, 'rate_hz': node.rate, 'ego': node.ego.name,
-        'vehicle': {'length': v.length, 'width': v.width, 'wheelbase': round(v.lf + v.lr, 4),
-                    'max_steer': v.s_max, 'max_speed': v.v_max}})
-    node.attach(loop, hub)
-    try:
-        make_app(hub, node.web_dir).listen(node.port, address=node.host)
-    except OSError as e:
-        node.get_logger().fatal(f'Cannot listen on {node.host}:{node.port}: {e}. '
-                                'Choose another port with port:=<n>.')
-        sys.exit(1)
-    node.get_logger().info(f'GUI: http://localhost:{node.port}  WebSocket: '
-                           f'ws://localhost:{node.port}/ws')
-
-    executor = SingleThreadedExecutor()
-    executor.add_node(node)
-
-    def spin():
-        try:
-            executor.spin()
-        except ExternalShutdownException:
-            pass
-        finally:
-            loop.add_callback(loop.stop)
-    thread = threading.Thread(target=spin, daemon=True)
-    thread.start()
-    try:
-        loop.start()
-    except KeyboardInterrupt:
-        pass
-    rclpy.try_shutdown()
-    thread.join(timeout=2.0)
+    run(SimNode)
 
 
 if __name__ == '__main__':

@@ -5,23 +5,27 @@
 - 단위: m, m/s, rad, s. 좌표는 전부 **map 프레임**으로 변환되어 나간다. x 오른쪽, y 위쪽, yaw는 반시계 방향
 - pose는 항상 `[x, y, yaw]`. 유효하지 않은 숫자(NaN/Inf)는 `null`
 - 접속 직후 `hello`, `map`, `topics`, `laps`의 최신 값을 받는다 (아직 없는 것은 생길 때 온다)
+- 시뮬레이터와 관전 모드(실차, rosbag)가 같은 형식을 쓴다. `hello.mode`로 구분한다
 - 느린 클라이언트에는 종류별 최신 메시지만 남기고 중간 프레임을 건너뛴다
 
 ## 서버 → GUI
 
 ### `hello`
 ```json
-{"type":"hello","protocol":1,"rate_hz":30.0,"ego":"ego_racecar",
- "vehicle":{"length":0.58,"width":0.31,"wheelbase":0.3302,"max_steer":0.4189,"max_speed":20.0}}
+{"type":"hello","protocol":1,"mode":"sim","rate_hz":30.0,"ego":"ego_racecar",
+ "commands":["clear_laps","load_map","pause","place","reset","start_line","subscribe","teleop","unsubscribe"],
+ "vehicle":{"length":0.58,"width":0.31,"wheelbase":0.3302,"center_offset":-0.0063,"max_steer":0.4189,"max_speed":20.0}}
 ```
-차의 `pose`는 무게중심이다. 차체 중심도 거의 같은 위치(6 mm 차이)라서 `pose`를 중심으로 `length` × `width` 사각형을 그리면 된다.
+- `mode`: `"sim"` 또는 `"watch"`
+- `commands`: 지금 쓸 수 있는 명령. 여기 없는 버튼은 숨긴다. 관전 모드는 `start_line`, `clear_laps`, `subscribe`, `unsubscribe`만 있다
+- 차체는 `pose`에서 yaw 방향으로 `center_offset`만큼 나간 점을 중심으로 `length` × `width` 사각형을 그린다. `pose`가 시뮬에서는 무게중심, 실차에서는 뒤축이라 값이 다르다
 
 ### `map` (접속 시, 맵이 바뀔 때)
 ```json
 {"type":"map","name":"levine","available":["Spielberg","blank","levine","levine_obs"],
  "url":"/api/map.png?v=1","width":2048,"height":2048,"resolution":0.05,"origin":[-51.225,-51.225,0.0]}
 ```
-`available`은 `load_map`으로 고를 수 있는 맵이다. `url`은 맵이 바뀔 때마다 달라진다.
+`available`은 `load_map`으로 고를 수 있는 맵이다. 관전 모드에서는 `available`이 `[]`, `name`이 `null`이고, 차가 `/map`을 보내기 전에는 `map` 메시지 자체가 없다. `url`은 맵이 바뀔 때마다 달라진다.
 
 이미지는 위쪽이 +y다. 흰색 255는 주행 가능, 205는 미확인, 0은 벽.
 `origin`은 이미지 **왼쪽 아래** 모서리의 map 좌표다. origin의 yaw가 0일 때:
@@ -33,7 +37,7 @@ py = height - (y - origin[1]) / resolution
 ### `state` (30 Hz)
 ```json
 {
-  "type":"state", "time":12.34, "paused":false,
+  "type":"state", "time":12.34, "paused":false, "age":null,
   "cars":[{
     "id":"ego_racecar", "pose":[-6.48,0.1,0.0],
     "speed":2.0, "steer":0.05, "yaw_rate":0.3, "slip":0.02,
@@ -44,7 +48,9 @@ py = height - (y - origin[1]) / resolution
   "scan":{"car":"ego_racecar","pose":[-6.2,0.1,0.0],"angle_min":-2.356194,"angle_increment":0.00436741,"ranges_mm":[1234,null]}
 }
 ```
-- `time`: 시뮬 시간. 일시정지 중에는 멈춘다. 랩타임도 이 시간 기준이다
+- `age`: 관전 모드에서만 `{"pose":0.02,"scan":0.03,"command":0.01}`. 마지막 수신 후 지난 시간(초)이고 한 번도 못 받았으면 `null`. 값이 커지면 신호가 끊긴 것이니 화면에 표시한다. 끊겨도 나머지 필드는 마지막 값 그대로 온다
+- 관전 모드에서 `steer`, `slip`, `collision`은 항상 `null`. `pose`, `speed`, `yaw_rate`, `scan`, `command`의 값도 아직 못 받았으면 `null`
+- `time`: 시뮬 시간. 관전 모드에서는 처음 받은 위치 메시지부터 흐른 시간. 일시정지 중에는 멈춘다. 랩타임도 이 시간 기준이다
 - `cars[0]`이 ego, 이어서 `opp_racecar`, `opp_racecar2`, ... 순서
 - `speed`, `steer`는 실제 값이고 `command`는 목표값. `source`는 `"drive"`(알고리즘), `"teleop"`(키보드), 아직 명령이 없으면 `null`
 - `slip`: 차체 미끄럼각. 진행 방향은 `yaw + slip`
@@ -64,7 +70,7 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 {"type":"laps","start_line":{"pose":[-9.0,0.0,0.0],"half_width":1.5},
  "cars":[{"id":"ego_racecar","laps":[{"n":1,"time":31.42,"collisions":0}],"collisions":[[-8.0,0.38]]}]}
 ```
-출발선은 `pose`를 중심으로 yaw에 수직인 선이고, yaw 방향으로 지날 때 랩을 센다. 처음에는 ego의 시작 위치다.
+출발선은 `pose`를 중심으로 yaw에 수직인 선이고, yaw 방향으로 지날 때 랩을 센다. 처음에는 ego의 시작 위치다. 관전 모드에서 아직 위치를 못 받았으면 `start_line`이 `null`이다.
 차를 옮기면 그 차의 진행 중인 랩은 무효가 된다. 맵을 바꾸면 기록이 전부 지워진다. `collisions`는 충돌 위치 목록이다.
 
 ### `topics` (변경 시)
@@ -89,7 +95,7 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 ```
 - `shape`: `arrow` `cube` `sphere` `cylinder` `line_strip` `line_list` `cube_list` `sphere_list` `points` `text` `mesh` `triangle_list` `unknown`
 - `color`는 0~1 범위의 RGBA. `points`는 이미 map 좌표이므로 `pose`를 다시 적용하지 않는다
-- `error`: 알 수 없는 프레임이면 이유가 들어온다. 지원 프레임은 `map`, `<차 id>/base_link`, `<차 id>/laser`
+- `error`: 알 수 없는 프레임이면 이유가 들어온다. 시뮬의 지원 프레임은 `map`, `<차 id>/base_link`, `<차 id>/laser`. 관전 모드는 `map`과 `/tf_static`으로 `base_link`에 고정된 프레임
 
 ### `error`
 ```json
@@ -98,6 +104,8 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 잘못된 명령을 보낸 클라이언트에만 간다. JSON이나 형식 자체가 잘못됐으면 `command`가 없다.
 
 ## GUI → 서버
+
+`hello.commands`에 없는 명령을 보내면 `error`가 온다.
 
 | 메시지 | 동작 |
 |---|---|

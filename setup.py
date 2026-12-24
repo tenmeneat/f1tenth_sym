@@ -28,5 +28,8 @@ setup(
     maintainer_email='maintainer@example.com',
     description='F1TENTH simulator for ROS 2 with a WebSocket/HTTP interface for a browser GUI',
     license='MIT',
-    entry_points={'console_scripts': ['sim = f1tenth_sym.node:main']},
+    entry_points={'console_scripts': [
+        'sim = f1tenth_sym.sim_node:main',
+        'watch = f1tenth_sym.watch_node:main',
+    ]},
 )

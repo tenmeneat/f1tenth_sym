@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip('rclpy')
 
-from f1tenth_sym import convert as cv  # noqa: E402
+from f1tenth_sym import cartographer, convert as cv  # noqa: E402
 from f1tenth_sym.cartographer import Cartographer, running_config, tracking_frame  # noqa: E402
 from f1tenth_sym.scan_match import refine  # noqa: E402
 
@@ -58,7 +58,6 @@ def test_reads_the_tracking_frame(tmp_path):
     f.write_text('options = {\n  -- tracking_frame = "old",\n  tracking_frame = "imu_link",\n}\n')
     assert tracking_frame(str(f)) == 'imu_link'
     assert tracking_frame(str(tmp_path / 'none.lua')) is None
-    assert running_config() == ''
 
 
 class Future:
@@ -141,7 +140,26 @@ def test_ends_the_trajectory_only_after_everything_was_found():
     assert cv.yaw_of(p.orientation) == pytest.approx(math.pi / 2)
 
 
-def test_needs_the_config_when_cartographer_runs_elsewhere():
+def test_finds_the_config_of_a_cartographer_on_this_computer(monkeypatch, tmp_path):
+    files = []
+    monkeypatch.setattr(cartographer.glob, 'glob', lambda pattern: files)
+    assert running_config() == ''
+    for i, args in enumerate((
+            ['/bin/cartographer_node', '-configuration_directory', '/a', '-configuration_basename',
+             'b.lua', '--ros-args'],
+            ['/bin/cartographer_node', '--configuration_directory=/a',
+             '--configuration_basename=b.lua'],
+            ['/bin/grep', '-configuration_directory', '/c', '-configuration_basename', 'd.lua'],
+            ['/bin/cartographer_node', '-configuration_directory', '/c', '-configuration_basename',
+             'd.lua'])):
+        (tmp_path / str(i)).write_text('\0'.join(args) + '\0')
+        files.append(str(tmp_path / str(i)))
+        # Two different ones: it cannot know which is meant.
+        assert running_config() == ('/a/b.lua' if i < 3 else '')
+
+
+def test_needs_the_config_when_cartographer_runs_elsewhere(monkeypatch):
     pytest.importorskip('cartographer_ros_msgs')
+    monkeypatch.setattr(cartographer, 'running_config', lambda: '')
     with pytest.raises(ValueError, match='cartographer_config'):
         Cartographer(None).set_pose((0.0, 0.0, 0.0))

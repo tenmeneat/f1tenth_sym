@@ -25,6 +25,7 @@ import tornado.ioloop
 from visualization_msgs.msg import Marker, MarkerArray
 
 from . import convert as cv
+from .cartographer import Cartographer
 from .laps import LapTimer
 from .server import Hub, INTERNAL as HUB_INTERNAL, make_app
 
@@ -92,6 +93,8 @@ class WebNode(Node):
         # Only used when someone sets the initial pose in the GUI. It exists from the start
         # because a new publisher needs a moment until the others have found it.
         self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
+        self.cartographer = Cartographer(self, self.param('cartographer_config', ''))
+        self.asked_by = None    # the browser that set the initial pose
 
     def param(self, name, default):
         return self.declare_parameter(name, default).value
@@ -217,8 +220,9 @@ class WebNode(Node):
     def on_topics(self, topics):
         """Called every second with {name: type} of the published topics."""
 
-    def tell_localization(self, pose):
-        """Publish the base pose on /initialpose, like the RViz button. Returns its stamp."""
+    def tell_localization(self, pose, client=None):
+        """Give localization the base pose: on /initialpose for MCL, like the RViz button, and
+        through its services for Cartographer. Returns the stamp of the message."""
         msg = PoseWithCovarianceStamped()
         msg.header.frame_id = 'map'
         msg.header.stamp = self.get_clock().now().to_msg()
@@ -228,7 +232,14 @@ class WebNode(Node):
         for i, v in ((0, 0.25), (7, 0.25), (35, 0.0685)):  # what RViz sends
             msg.pose.covariance[i] = v
         self.initial_pub.publish(msg)
+        if self.cartographer.running():
+            self.asked_by = client
+            self.cartographer.set_pose(self.refined(pose))
         return msg.header.stamp
+
+    def refined(self, pose):
+        """A pose clicked on the map, made exact where the sensors allow it."""
+        return pose
 
     def sensor_frame(self, frame_id):
         """(pose of a sensor frame, True if that is relative to the car and not to the map)."""
@@ -351,7 +362,15 @@ class WebNode(Node):
 
     # ---- commands from the GUI ------------------------------------------
 
+    def reply_error(self, client, command, text):
+        self._send(self.hub.reply, client, json.dumps(
+            {'type': 'error', 'command': command, 'message': text}))
+
     def run_commands(self):
+        try:
+            self.cartographer.poll()
+        except ValueError as e:
+            self.reply_error(self.asked_by, 'initial_pose', str(e))
         while True:
             try:
                 msg = self.commands.get_nowait()
@@ -364,8 +383,7 @@ class WebNode(Node):
                 handler(msg)
             except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
                 text = f'missing field {e}' if isinstance(e, KeyError) else str(e)
-                self._send(self.hub.reply, msg.get('client'), json.dumps(
-                    {'type': 'error', 'command': str(msg.get('type')), 'message': text}))
+                self.reply_error(msg.get('client'), str(msg.get('type')), text)
 
     @staticmethod
     def number(msg, key):

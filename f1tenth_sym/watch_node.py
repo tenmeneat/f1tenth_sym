@@ -1,11 +1,12 @@
-"""ROS 2 node: shows a real car (or a rosbag) in the GUI. It only listens.
+"""ROS 2 node: shows a real car (or a rosbag) in the GUI. It never sends commands.
 
-There is deliberately no publisher here, so this node cannot influence the car.
+The only thing it tells the car is an initial pose, when someone sets one in the GUI.
 """
 from collections import deque
 import math
 import time
 
+import numpy as np
 from ackermann_msgs.msg import AckermannDriveStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rcl_interfaces.msg import ParameterDescriptor
@@ -18,6 +19,7 @@ except ImportError:  # only needed for battery and motor faults
 
 from . import convert as cv
 from .localization import Localization, seconds
+from .scan_match import refine
 from .web_node import run, WebNode
 
 JUMP_M = 1.0       # more than this between two poses, and faster than JUMP_MPS,
@@ -209,9 +211,22 @@ class WatchNode(WebNode):
 
     def cmd_initial_pose(self, msg):
         pose = self.pose_arg(msg)
-        if self.count_subscribers('/initialpose') == 0:
-            raise ValueError('no running node uses /initialpose. Cartographer does not')
-        self.tell_localization(pose)
+        if self.count_subscribers('/initialpose') == 0 and not self.cartographer.running():
+            raise ValueError('no localization that takes an initial pose is running')
+        self.tell_localization(pose, msg.get('client'))
+
+    def refined(self, pose):
+        """The pose near the clicked one where the LiDAR fits the map. MCL does this by itself, but
+        Cartographer keeps the pose it was given while the car stands still."""
+        s, g = self.scan, self.grid
+        if s is None or g is None or not self.fresh('scan'):
+            return pose
+        i = g.info
+        walls = np.asarray(g.data, dtype=np.int8).reshape(i.height, i.width) >= 65
+        mount = self.where.mount(s.header.frame_id)
+        found = refine(cv.compose(pose, mount), cv.scan_ranges(s), s.angle_min, s.angle_increment,
+                       walls, i.resolution, cv.pose2d(i.origin))
+        return cv.compose(found, cv.inverse(mount)) if found else pose
 
     # ---- commands from the GUI ------------------------------------------
 

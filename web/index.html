@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>f1tenth_sym</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>f1tenth_sym</h1>
+  <p id="link"><i></i><span>Connecting</span></p>
+  <p id="clock">0.0 s</p>
+</header>
+
+<main>
+  <aside id="topics" aria-label="Topics">
+    <div class="head"><h2>Topics</h2><span id="total"></span><button id="none" class="quiet" disabled>Clear all</button></div>
+    <div class="search"><input type="search" id="find" placeholder="Search all topics" aria-label="Search all topics"></div>
+    <div id="tree"></div>
+  </aside>
+
+  <section id="stage" aria-label="Main view">
+    <div id="view">
+      <canvas id="map" tabindex="0" aria-label="2D map with the cars"></canvas>
+      <canvas id="map3" tabindex="0" aria-label="3D map with the cars" hidden></canvas>
+      <div class="tools">
+        <div class="seg" role="group" aria-label="View"><button id="to2d" aria-pressed="true">2D</button><button id="to3d" aria-pressed="false">3D</button></div>
+        <div class="seg"><button id="follow" aria-pressed="true">Follow car</button><button id="fit">Fit map</button></div>
+        <button data-tool="init" data-cmd="initial_pose" title="/initialpose">Set initial pose</button>
+        <div class="seg" role="group" aria-label="Zoom"><button id="zout" aria-label="Zoom out">−</button><button id="zin" aria-label="Zoom in">+</button></div>
+      </div>
+      <div id="values" aria-label="Topic values"></div>
+      <p id="notice" role="status" hidden></p>
+    </div>
+    <div id="hud" hidden>
+      <div class="speed"><b id="speed">–</b><span>m/s</span><small id="target">–</small></div>
+      <div class="steer">
+        <small><span>Steering</span> <span id="steer-text">–</span></small>
+        <div class="gauge"><i id="steer-now"></i><i id="steer-cmd"></i></div>
+        <small id="steer-key"></small>
+      </div>
+      <dl>
+        <div><dt>Current lap</dt><dd id="lap-now">–</dd></div>
+        <div><dt>Last lap</dt><dd id="lap-last">–</dd></div>
+        <div><dt>Best lap</dt><dd id="lap-best">–</dd></div>
+      </dl>
+    </div>
+    <div id="trace" hidden><canvas id="plot" aria-label="Speed over the last 20 seconds"></canvas><p id="tip" hidden></p></div>
+  </section>
+
+  <aside id="settings" aria-label="Controls">
+    <div class="run" data-cmd="pause"><button id="pause" class="go">Start</button><button id="reset">Reset</button></div>
+    <details open data-cmd="load_map">
+      <summary>Setup</summary>
+      <label class="field"><span>Map</span><select id="maps"></select></label>
+      <label class="switch line" data-cmd="opponent"><span>Opponent car</span><input type="checkbox" id="opponent"></label>
+      <div class="field"><span>Place on map</span><div class="seg" id="place"></div></div>
+    </details>
+    <details open data-cmd="add_obstacle">
+      <summary>Obstacles <span class="count" id="obs-n"></span></summary>
+      <div class="xyz" role="group" aria-label="Obstacle size in metres"><label><span>x</span><input type="number" id="size-x" min="0.05" max="5" step="0.05" inputmode="decimal"></label><label><span>y</span><input type="number" id="size-y" min="0.05" max="5" step="0.05" inputmode="decimal"></label><label><span>z</span><input type="number" id="size-z" min="0.05" max="5" step="0.05" inputmode="decimal"></label><small>m</small></div>
+      <div class="row"><button data-tool="obstacle">Place on map</button><button id="wipe" class="quiet" disabled>Remove all</button></div>
+      <ul id="obstacles"></ul>
+    </details>
+    <details data-cmd="teleop">
+      <summary>Manual drive</summary>
+      <div class="pad" aria-label="Drive buttons">
+        <button data-k="w">W</button><button data-k="a">A</button><button data-k="s">S</button><button data-k="d">D</button>
+      </div>
+      <label class="slide"><span>Speed</span><output id="tele-out"></output><input type="range" id="tele" min="0.5" max="8" step="0.5"></label>
+    </details>
+    <details open>
+      <summary>Laps</summary>
+      <div id="laps"></div>
+      <div class="row"><button data-tool="line" data-cmd="start_line">Move start line</button><button id="clear" class="quiet" data-cmd="clear_laps">Clear laps</button></div>
+    </details>
+    <details open>
+      <summary>Car state</summary>
+      <dl id="cars" class="list"></dl>
+    </details>
+    <details>
+      <summary>Display</summary>
+      <div class="field"><span>Language</span><div class="seg" id="lang"><button data-lang="en">English</button><button data-lang="ko" lang="ko">한국어</button></div></div>
+      <label class="switch line"><span>Keep car pointing up</span><input type="checkbox" id="headup"></label>
+      <label class="slide"><span>Driven path</span><output id="trail-out"></output><input type="range" id="trail" min="0" max="60" step="5"></label>
+      <label class="slide"><span>LiDAR point size</span><output id="dot-out"></output><input type="range" id="dot" min="1" max="6" step="1"></label>
+    </details>
+  </aside>
+</main>
+<script src="three.min.js"></script>
+<script src="view3d.js"></script>
+<script src="gui.js"></script>
+</body>
+</html>

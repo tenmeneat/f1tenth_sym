@@ -4,12 +4,19 @@ f1tenth_sym:
     port: 8080
     gui_rate_hz: 30.0
 
-    pose_topic: /pf/pose/odom   # map 프레임의 위치 (Odometry)
+    pose_topic: ""              # 비우면 /tf의 map → base_link를 쓰고, 없으면 map 프레임의 Odometry를 찾는다
+    odom_topic: /odom           # 실제 속도 (VESC가 잰 바퀴 회전수)
     scan_topic: /scan
-    drive_topic: /drive
+    drive_topic: /drive             # 알고리즘이 요청한 명령
+    command_topic: /ackermann_cmd   # ackermann_mux를 통과해 차에 실제로 들어간 명령
+    joystick_topic: /teleop
+    vesc_topic: /sensors/core       # 배터리 전압, 모터 오류
     map_topic: /map
 
-    base_frame: base_link       # pose_topic이 가리키는 프레임
+    base_frame: base_link       # 화면에 그릴 차의 기준 (뒤축)
+    # 위치를 TF가 아닌 메시지로 받을 때, 그 위치가 가리키는 프레임. child_frame_id가 있으면 그쪽을 따른다.
+    # f1tenth의 particle_filter는 라이다 위치를 child_frame_id 없이 보낸다.
+    pose_frame: laser
     lidar_mount: [0.27, 0.0, 0.0]   # /tf_static에 라이다 위치가 없을 때만 쓴다 (x, y, yaw)
 
     # start_line: [0.0, 0.0, 0.0]   # x, y, yaw. 없으면 처음 받은 차 위치를 쓴다

@@ -11,18 +11,26 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile
 from sensor_msgs.msg import LaserScan
-from tf2_msgs.msg import TFMessage
+try:
+    from vesc_msgs.msg import VescStateStamped
+except ImportError:  # only needed for battery and motor faults
+    VescStateStamped = None
 
 from . import convert as cv
+from .localization import Localization, seconds
 from .web_node import run, WebNode
 
 JUMP_M = 1.0       # more than this between two poses, and faster than JUMP_MPS,
 JUMP_MPS = 25.0    # is localization correcting itself, not driving
 GAP_S = 1.0        # the start line may have been crossed unseen in a longer gap
+STALE_S = 0.5      # a value this much older than the newest one is no longer the car's state
+JOYSTICK_S = 0.2   # how long ackermann_mux lets the joystick block /drive (mux.yaml)
+YAW_RATE_S = 0.2   # yaw rate is the turn of the localized pose over this long
 
-
-def seconds(stamp):
-    return stamp.sec + stamp.nanosec * 1e-9
+SCAN = 'sensor_msgs/msg/LaserScan'
+DRIVE = 'ackermann_msgs/msg/AckermannDriveStamped'
+ROLE_KEY = {'speed': 'odom'}  # role -> key in self.seen where they differ
+GRID = 'nav_msgs/msg/OccupancyGrid'
 
 
 class WatchNode(WebNode):
@@ -33,7 +41,11 @@ class WatchNode(WebNode):
         super().__init__(enable_rosout=False, start_parameter_services=False)
         param = self.param
         self.base_frame = param('base_frame', 'base_link').lstrip('/')
-        self.default_mount = tuple(param('lidar_mount', [0.27, 0.0, 0.0]))
+        self.where = Localization(
+            self, self.base_frame, param('pose_frame', 'laser'),
+            tuple(param('lidar_mount', [0.27, 0.0, 0.0])), param('pose_topic', ''), self.moved)
+        self.where.speed = self.speed
+        self.where.on_other = self.on_other_odometry
         self.vehicle = {k: param('vehicle.' + k, v) for k, v in {
             'length': 0.58, 'width': 0.31, 'wheelbase': 0.33, 'center_offset': 0.165,
             'max_steer': 0.41, 'max_speed': 10.0}.items()}
@@ -49,33 +61,77 @@ class WatchNode(WebNode):
             self.set_start_line(tuple(map(float, line)))
 
         self.grid = None
-        self.odom = None
-        self.poses = deque(maxlen=100)  # (stamp, pose), to place a scan where it was taken
+        self.pose_speed = None
+        self.wheels = None
+        self.vesc = None
+        self.poses = deque(maxlen=100)  # (stamp, base pose), to place a scan where it was taken
+        self.turn = deque(maxlen=100)   # the same without jumps, for the yaw rate
         self.first_stamp = None
+        self.began = time.monotonic()   # runs until the first position gives the car's clock
         self.scan = None
-        self.command_msg = None
-        self.seen = {'pose': None, 'scan': None, 'command': None}
-        self.static_tf = {}             # child frame -> (parent frame, pose)
+        self.sent = None                # what reached the motor controller
+        self.wish = None                # what the algorithm asks for
+        self.seen = dict.fromkeys(('pose', 'odom', 'scan', 'command', 'drive', 'joystick', 'vesc'))
 
-        # Best effort connects to every publisher and never makes the car resend anything.
-        def listen(cls, topic, callback, qos=qos_profile_sensor_data):
-            self.create_subscription(cls, topic, self.guard(callback), qos)
-        listen(Odometry, param('pose_topic', '/pf/pose/odom'), self.on_pose)
-        listen(LaserScan, param('scan_topic', '/scan'), self.on_scan)
-        listen(AckermannDriveStamped, param('drive_topic', '/drive'), self.on_drive)
-        listen(OccupancyGrid, param('map_topic', '/map'), self.on_map,
-               QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        listen(TFMessage, '/tf_static', self.on_static_tf,
-               QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        # role -> (message type, topic, callback). Names are the f1tenth_system defaults; if
+        # nobody publishes one but there is exactly one topic of that type, that one is used.
+        sensor = qos_profile_sensor_data  # best effort connects to every publisher
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.roles = {
+            'speed': (Odometry, param('odom_topic', '/odom'), self.on_odom, sensor),
+            'scan': (LaserScan, param('scan_topic', '/scan'), self.on_scan, sensor),
+            'map': (OccupancyGrid, param('map_topic', '/map'), self.on_map, latched),
+            'drive': (AckermannDriveStamped, param('drive_topic', '/drive'), self.on_drive,
+                      sensor),
+            'command': (AckermannDriveStamped, param('command_topic', '/ackermann_cmd'),
+                        self.on_command, sensor),
+            'joystick': (AckermannDriveStamped, param('joystick_topic', '/teleop'),
+                         self.on_joystick, sensor),
+        }
+        if VescStateStamped:
+            self.roles['vesc'] = (VescStateStamped, param('vesc_topic', '/sensors/core'),
+                                  self.on_vesc, sensor)
+        else:
+            self.get_logger().warning('vesc_msgs is not installed here, so the GUI cannot show '
+                                      'battery voltage and motor faults')
+        self.usual = {role: r[1] for role, r in self.roles.items()}
+        self.subs = {}
+        for role in self.roles:
+            self.listen(role)
         self.start_timers()
 
     # ---- incoming topics ------------------------------------------------
 
+    def listen(self, role):
+        cls, topic, callback, qos = self.roles[role]
+        if role in self.subs:
+            self.destroy_subscription(self.subs[role])
+        self.subs[role] = self.create_subscription(cls, topic, self.guard(callback), qos)
+
+    def on_topics(self, topics):
+        taken = {r[1] for r in self.roles.values()} | {self.where.chosen}
+        for role, kind in (('scan', SCAN), ('map', GRID), ('drive', DRIVE)):
+            found = self.choose(topics, kind, self.roles[role][1], self.usual[role], taken)
+            if found:
+                self.use(role, found)
+        self.where.discover(topics, skip={self.roles['speed'][1]})
+
+    def use(self, role, topic):
+        cls, old, callback, qos = self.roles[role]
+        self.get_logger().info(f'{old} is not published, using {topic} instead')
+        self.roles[role] = (cls, topic, callback, qos)
+        self.listen(role)
+
+    def on_other_odometry(self, topic):
+        """An Odometry outside the map frame is wheel odometry, whatever its name."""
+        if self.count_publishers(self.roles['speed'][1]) == 0:
+            self.use('speed', topic)
+
     def on_pose(self, msg):
-        pose = cv.pose2d(msg.pose.pose)
-        if not all(map(math.isfinite, pose)):
-            return
-        stamp = seconds(msg.header.stamp)
+        """A pose message handed over directly, as the only source."""
+        self.where.on_message(self.where.topic or '/pose', msg)
+
+    def moved(self, stamp, pose, msg):
         timer = self.ego.timer
         moved_line = False
         if self.poses:
@@ -89,14 +145,18 @@ class WatchNode(WebNode):
                 self.poses.clear()
                 self.first_stamp = None
             jumped = step > JUMP_M and step > JUMP_MPS * dt
+            if restarted or jumped:
+                self.turn.clear()
             if restarted or jumped or dt > GAP_S:
                 timer.abort()
             moved_line = jumped and not timer.laps  # the first position was a wrong guess
         if self.first_stamp is None:
             self.first_stamp = stamp
-        self.odom = msg
+        self.pose_speed = msg.twist.twist.linear.x if isinstance(msg, Odometry) else None
         self.poses.append((stamp, pose))
-        self.seen['pose'] = time.monotonic()
+        self.turn.append((stamp, pose[2]))
+        while stamp - self.turn[0][0] > YAW_RATE_S + 1e-6:
+            self.turn.popleft()
         if self.auto_line and (self.start_line is None or moved_line):
             self.set_start_line(pose)
             self.send_laps()
@@ -108,8 +168,23 @@ class WatchNode(WebNode):
         self.seen['scan'] = time.monotonic()
 
     def on_drive(self, msg):
-        self.command_msg = msg.drive
+        self.wish = msg.drive
+        self.seen['drive'] = time.monotonic()
+
+    def on_command(self, msg):
+        self.sent = msg.drive
         self.seen['command'] = time.monotonic()
+
+    def on_joystick(self, msg):
+        self.seen['joystick'] = time.monotonic()
+
+    def on_odom(self, msg):
+        self.wheels = msg.twist.twist.linear.x
+        self.seen['odom'] = time.monotonic()
+
+    def on_vesc(self, msg):
+        self.vesc = msg.state
+        self.seen['vesc'] = time.monotonic()
 
     def on_map(self, msg):
         if self.grid and self.grid.info == msg.info and self.grid.data == msg.data:
@@ -117,39 +192,24 @@ class WatchNode(WebNode):
         self.grid = msg
         self.send_map()
 
-    def on_static_tf(self, msg):
-        for t in msg.transforms:
-            p, q = t.transform.translation, t.transform.rotation
-            self.static_tf[t.child_frame_id.lstrip('/')] = (
-                t.header.frame_id.lstrip('/'), (p.x, p.y, cv.yaw_of(q)))
-
     # ---- frames ---------------------------------------------------------
 
-    def in_base(self, frame):
-        """Pose of a frame on the car relative to base_frame, or None."""
-        pose = (0.0, 0.0, 0.0)
-        for _ in range(20):  # a broken tree could contain a loop
-            if frame == self.base_frame:
-                return pose
-            if frame not in self.static_tf:
-                return None
-            frame, step = self.static_tf[frame]
-            pose = cv.compose(step, pose)
-        return None
-
     def frame_pose(self, frame_id):
-        frame = frame_id.lstrip('/')
-        if frame == 'map':
-            return (0.0, 0.0, 0.0)
-        offset = self.in_base(frame)
-        if offset is None and self.scan and frame == self.scan.header.frame_id.lstrip('/'):
-            offset = self.default_mount
-        if offset is None:
-            raise LookupError(f"frame '{frame_id}' is not known; use map or a frame fixed to "
-                              f'{self.base_frame}')
-        if not self.poses:
-            raise LookupError('the car has no position yet')
-        return cv.compose(self.poses[-1][1], offset)
+        return self.where_is(frame_id, self.where, self.where.pose)
+
+    def sensor_frame(self, frame_id):
+        if self.where.pose is not None:
+            return self.frame_pose(frame_id), False
+        found = self.where.frames.to_map(frame_id.lstrip('/'))
+        if found:
+            return found[0], False
+        return self.where.mount(frame_id), True
+
+    def cmd_initial_pose(self, msg):
+        pose = self.pose_arg(msg)
+        if self.count_subscribers('/initialpose') == 0:
+            raise ValueError('no running node uses /initialpose. Cartographer does not')
+        self.tell_localization(pose)
 
     # ---- commands from the GUI ------------------------------------------
 
@@ -170,40 +230,92 @@ class WatchNode(WebNode):
                          cv.pose2d(i.origin))
 
     def scan_out(self):
-        s = self.scan
-        if s is None or not self.poses:
+        s = self.scan if self.fresh('scan') else None
+        if s is None:
             return None
-        stamp = seconds(s.header.stamp)
-        pose = min(self.poses, key=lambda p: abs(p[0] - stamp))[1]
-        mount = self.in_base(s.header.frame_id.lstrip('/')) or self.default_mount
-        return {'car': self.ego.name, 'pose': cv.pose_out(cv.compose(pose, mount)),
+        # Without localization nobody knows where the car is, but the LiDAR still sees what it
+        # sees: then everything is relative to the car, x ahead and y left.
+        pose = (0.0, 0.0, 0.0)
+        if self.poses:
+            stamp = seconds(s.header.stamp)
+            pose = min(self.poses, key=lambda p: abs(p[0] - stamp))[1]
+        mount = self.where.mount(s.header.frame_id)
+        return {'car': self.ego.name, 'local': not self.poses,
+                'pose': cv.pose_out(cv.compose(pose, mount)),
+                'mount': cv.pose_out(mount),
                 'angle_min': cv.num(s.angle_min, 6),
                 'angle_increment': cv.num(s.angle_increment, 8),
                 'ranges_mm': cv.scan_ranges_mm(s.ranges, s.range_min, s.range_max)}
 
+    def fresh(self, key):
+        """False once this topic stopped while others go on. When all of them stop, as in a
+        paused bag, the last picture stays and `age` tells how old it is."""
+        self.seen['pose'] = self.where.heard
+        newest = max((t for t in self.seen.values() if t is not None), default=0.0)
+        return self.seen[key] is not None and newest - self.seen[key] <= STALE_S
+
+    def speed(self):
+        """Wheel speed measured by the motor controller. The pose topic only repeats it."""
+        if self.seen['odom'] is not None:
+            return cv.num(self.wheels) if self.fresh('odom') else None
+        known = self.pose_speed is not None and self.fresh('pose')
+        return cv.num(self.pose_speed) if known else None
+
+    def yaw_rate(self):
+        """/odom has this too, but only calculated from the steering command."""
+        if not self.fresh('pose') or len(self.turn) < 2:
+            return None
+        (t0, a0), (t1, a1) = self.turn[0], self.turn[-1]
+        return cv.num(math.remainder(a1 - a0, math.tau) / (t1 - t0)) if t1 - t0 > 0.05 else None
+
+    def command_out(self):
+        applied = self.seen['command'] is not None
+        cmd = (self.sent if self.fresh('command') else None) if applied else (
+            self.wish if self.fresh('drive') else None)
+        if cmd is None:
+            return {'speed': None, 'steer': None, 'source': None, 'applied': applied}
+        joystick = (self.seen['joystick'] is not None
+                    and self.seen['command'] is not None
+                    and self.seen['command'] - self.seen['joystick'] <= JOYSTICK_S)
+        return {'speed': cv.num(cmd.speed), 'steer': cv.num(cmd.steering_angle),
+                'source': 'joystick' if joystick else 'drive', 'applied': applied}
+
+    def vesc_out(self):
+        if not self.fresh('vesc'):
+            return None
+        return {'voltage': cv.num(self.vesc.voltage_input, 2), 'fault': self.vesc.fault_code}
+
+    def sources(self):
+        """The topics behind the values in this message, by the names they really have."""
+        heard = {role: topic for role, (_, topic, _, _) in self.roles.items()
+                 if (self.grid if role == 'map' else self.seen[ROLE_KEY.get(role, role)])
+                 is not None}
+        return {**dict.fromkeys(self.roles), **heard, 'pose': self.where.source}
+
     def send_state(self):
         now = time.monotonic()
-        twist = self.odom.twist.twist if self.odom else None
-        cmd = self.command_msg
+        self.seen['pose'] = self.where.heard
         self.publish_json('state', {
             'type': 'state',
-            'time': round(self.poses[-1][0] - self.first_stamp, 3) if self.poses else 0.0,
+            'time': round(self.poses[-1][0] - self.first_stamp, 3) if self.poses
+            else round(now - self.began, 3),
             'paused': False,
             'age': {k: None if t is None else round(now - t, 2) for k, t in self.seen.items()},
             'cars': [{
                 'id': self.ego.name,
                 'pose': cv.pose_out(self.poses[-1][1]) if self.poses else None,
-                'speed': cv.num(twist.linear.x) if twist else None,
+                'speed': self.speed(),
                 'steer': None,  # the car does not measure these
-                'yaw_rate': cv.num(twist.angular.z) if twist else None,
+                'yaw_rate': self.yaw_rate(),
                 'slip': None,
-                'command': {'speed': cv.num(cmd.speed) if cmd else None,
-                            'steer': cv.num(cmd.steering_angle) if cmd else None,
-                            'source': 'drive' if cmd else None},
+                'command': self.command_out(),
                 'collision': None,
+                'vesc': self.vesc_out(),
+                'jumps': self.where.jump_out(),
                 'lap': self.lap_info(self.ego.timer),
             }],
             'scan': self.scan_out(),
+            'from': self.sources(),
         }, sticky=False)
 
 

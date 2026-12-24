@@ -1,6 +1,6 @@
 """Single-track vehicle dynamics and the speed/steering controllers.
 
-Taken from f1tenth_gym (https://github.com/f1tenth/f1tenth_gym, commit bdaec14); only step_car is new.
+Taken from f1tenth_gym (https://github.com/f1tenth/f1tenth_gym, commit bdaec14); step_car is new.
 MIT License, Copyright (c) 2020 Joseph Auckley, Matthew O'Kelly, Aman Sinha, Hongrui Zheng.
 See LICENSE.f1tenth_gym.
 """
@@ -89,18 +89,6 @@ def steering_constraint(
         steering_velocity = sv_max
 
     return steering_velocity
-
-@njit(cache=True)
-def pid_steer(steer, current_steer, max_sv):
-    # steering
-    steer_diff = steer - current_steer
-    if np.fabs(steer_diff) > 1e-4:
-        sv = (steer_diff / np.fabs(steer_diff)) * max_sv
-    else:
-        sv = 0.0
-
-    return sv
-
 
 @njit(cache=True)
 def pid_accl(speed, current_speed, max_a, max_v, min_v):
@@ -310,9 +298,15 @@ def vehicle_dynamics_st(x: np.ndarray, u_init: np.ndarray, params: np.ndarray) -
 
 @njit(cache=True)
 def step_car(state, steer, speed, dt, params):
-    """One RK4 step towards the commanded steering angle and speed."""
+    """One RK4 step towards the commanded steering angle and speed.
+
+    f1tenth_gym always turns the wheels at full rate, so the steering angle jumps back and
+    forth around the command and past the limit. Here the last step ends on the command.
+    """
+    steer = min(max(steer, params[8]), params[9])
+    rate = (steer - state[2]) / dt
     u = np.array([
-        pid_steer(steer, state[2], params[11]),
+        min(max(rate, params[10]), params[11]),
         pid_accl(speed, state[3], params[13], params[15], params[14]),
     ])
     k1 = vehicle_dynamics_st(state, u, params)
@@ -320,5 +314,12 @@ def step_car(state, steer, speed, dt, params):
     k3 = vehicle_dynamics_st(state + dt * (k2 / 2), u, params)
     k4 = vehicle_dynamics_st(state + dt * k3, u, params)
     out = state + dt * (1 / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
+    if params[10] <= rate <= params[11]:
+        out[2] = steer
+    out[2] = min(max(out[2], params[8]), params[9])
+    if out[3] < 0.5:  # the kinematic model fixes these two; do not let them drift
+        lwb = params[3] + params[4]
+        out[6] = np.arctan(np.tan(out[2]) * params[4] / lwb)
+        out[5] = out[3] * np.cos(out[6]) * np.tan(out[2]) / lwb
     out[4] = (out[4] + np.pi) % (2 * np.pi) - np.pi
     return out

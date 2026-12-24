@@ -187,8 +187,10 @@ class WatchNode(WebNode):
         self.seen['vesc'] = time.monotonic()
 
     def on_map(self, msg):
-        if self.grid and self.grid.info == msg.info and self.grid.data == msg.data:
-            return
+        old, new = self.grid and self.grid.info, msg.info
+        if old and (old.width, old.height, old.resolution, old.origin) == (
+                new.width, new.height, new.resolution, new.origin) and self.grid.data == msg.data:
+            return  # sent again, maybe with a new load time
         self.grid = msg
         self.send_map()
 

@@ -54,6 +54,7 @@ ros2 launch f1tenth_sym watch.launch.py
 - 위치: `/tf`의 `map → … → base_link`를 따라간다. Cartographer, AMCL, slam_toolbox, `particle_filter`가 모두 이렇게 보낸다. TF가 없으면 `map` 프레임의 `Odometry`나 `PoseWithCovarianceStamped`를 찾아 쓰고, `pose_topic`을 주면 그 토픽만 쓴다
 - 구독: `/odom`(실제 속도), `/scan`, `/ackermann_cmd`(차에 들어간 명령), `/drive`, `/teleop`, `/sensors/core`(배터리, 모터 오류), `/map`, `/tf_static`. `/scan`, `/map`, `/drive`, `/odom`이 없고 같은 타입의 토픽이 하나뿐이면 그것을 쓴다. 여러 개라 고를 수 없으면 `odom_topic`, `scan_topic`, `command_topic`, `drive_topic`, `map_topic` 인자로 정한다. 나머지는 [config/watch.yaml](config/watch.yaml)
 - 실차에서는 정답 위치를 아무도 모른다. 위치 추정이 깨졌는지는 위치가 튄 횟수, 끊긴 시간, 라이다가 맵과 맞는 비율로 판단한다. 똑같이 생긴 복도로 잘못 잡히면 라이다도 맞아 보일 수 있다
+- 차를 손으로 들어 옮기면 바퀴가 돌지 않아서 위치 추정이 이동을 모른다. 스캔이 맵과 어긋나 보이고 `LiDAR does not match the map`이 뜨면, 위치를 다시 잡은 뒤에 주행시킨다
 - 차가 보낸 값만 보여준다. 끊긴 값은 빈칸이 되고, 재는 센서가 없는 값(실제 조향각, 미끄럼각, 충돌)은 항상 빈칸이다
 - 위치 메시지에 `child_frame_id`가 없으면 라이다 위치로 본다(f1tenth `particle_filter`의 방식). 직접 만든 위치 추정 노드가 뒤축 위치를 보낸다면 `child_frame_id`를 `base_link`로 채우거나 `pose_frame:=base_link`로 실행한다
 - 배터리와 모터 오류를 보려면 GUI를 켜는 PC에도 `vesc_msgs`가 빌드되어 있어야 한다

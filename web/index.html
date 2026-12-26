@@ -19,7 +19,7 @@
     <div class="search"><input type="search" id="find" placeholder="Search all topics" aria-label="Search all topics"></div>
     <div id="tree"></div>
   </aside>
-  <div id="grip" role="separator" aria-orientation="vertical" aria-controls="topics" aria-label="Resize the topic list" tabindex="0"></div>
+  <div class="grip" data-for="topics" role="separator" aria-orientation="vertical" aria-controls="topics" aria-label="Resize the topic list" tabindex="0"></div>
 
   <section id="stage" aria-label="Main view">
     <div id="view">
@@ -50,6 +50,7 @@
     <div id="trace" hidden><canvas id="plot" aria-label="Speed over the last 20 seconds"></canvas><p id="tip" hidden></p></div>
   </section>
 
+  <div class="grip" data-for="settings" role="separator" aria-orientation="vertical" aria-controls="settings" aria-label="Resize the control panel" tabindex="0"></div>
   <aside id="settings" aria-label="Controls">
     <div class="run" data-cmd="pause"><button id="pause" class="go">Start</button><button id="reset">Reset</button></div>
     <details open data-cmd="load_map">

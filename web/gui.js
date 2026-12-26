@@ -5,13 +5,13 @@ const fix = (v, n) => v === null || v === undefined ? '–' : v.toFixed(n);
 const deg = v => v === null || v === undefined ? '–' : `${Math.round(v * 180 / Math.PI)}°`;
 
 // ---- saved settings ---------------------------------------------------
-const cfg = { dot: 2, trail: 20, tele: 2, headup: false, colors: {}, size: [0.3, 0.3, 0.3], topics: 280, lang: 'en' };
+const cfg = { dot: 2, trail: 20, tele: 2, headup: false, colors: {}, size: [0.3, 0.3, 0.3], topics: 280, settings: 290, lang: 'en' };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('f1tenth_sym'))); } catch { /* first visit */ }
 const save = () => { try { localStorage.setItem('f1tenth_sym', JSON.stringify(cfg)); } catch { /* private mode */ } };
 
 // ---- language: English in the code and in index.html, Korean from this table ----
 const KO = {
-  'Topics': '토픽', 'Search all topics': '전체 토픽 검색', 'Clear all': '모두 끄기', 'Resize the topic list': '토픽 목록 너비 조절', 'Follow car': '차 따라가기', 'Fit map': '전체 보기', 'Set initial pose': '초기 위치 잡기', 'Zoom in': '확대', 'Zoom out': '축소',
+  'Topics': '토픽', 'Search all topics': '전체 토픽 검색', 'Clear all': '모두 끄기', 'Resize the topic list': '토픽 목록 너비 조절', 'Resize the control panel': '조작 패널 너비 조절', 'Follow car': '차 따라가기', 'Fit map': '전체 보기', 'Set initial pose': '초기 위치 잡기', 'Zoom in': '확대', 'Zoom out': '축소',
   'Launch command': '실행 명령', 'Full stack running': '풀스택 실행', 'Break localization': '위치 추정 깨뜨리기', 'Preview, example algorithm': '미리보기, 예제 알고리즘', 'Connecting': '연결 중', 'Main view': '메인 화면', '2D map with the cars': '2D 지도와 차량', '3D map with the cars': '3D 지도와 차량', 'View': '보기', 'Zoom': '확대와 축소', 'Topic values': '토픽 값',
   'Steering': '조향', 'Current lap': '현재 랩', 'Last lap': '최근 랩', 'Best lap': '최고 랩', 'Speed over the last 20 seconds': '최근 20초 속도 그래프', 'Controls': '조작과 설정',
   'Start': '출발', 'Pause': '일시정지', 'Resume': '다시 시작', 'Reset': '초기화', 'Setup': '주행 설정', 'Map': '맵', 'Opponent car': '상대 차', 'Place on map': '맵에 놓기', 'My car': '내 차', 'Opponent': '상대 차',
@@ -319,19 +319,35 @@ slider('tele', ' m/s'); slider('trail', ' s'); slider('dot', ' px');
 document.querySelectorAll('#lang button').forEach(b => { b.onclick = () => { setTool(null); sayEnd = 0; setLang(b.dataset.lang); save(); drawTopics(); drawValues(); drawObstacles(); drawPlace(); drawLaps(); drawCars(); if (state) { runButton(); drawHud(); } dirty = true; }; });
 $('headup').checked = cfg.headup; $('headup').onchange = e => { cfg.headup = e.target.checked; save(); dirty = true; };
 
-// ---- width of the topic list: drag its edge, arrow keys, double click for the default --
-const TOPICS_W = 280, grip = $('grip');
-function setTopicsWidth(w) { // the main view always keeps some room; cfg remembers the wish, not the squeezed width
-  const max = Math.max(220, Math.min(640, innerWidth - 290 - 32 - 400)), now = Math.round(Math.max(220, Math.min(max, w || TOPICS_W)));
-  document.querySelector('main').style.setProperty('--topics', now + 'px');
-  for (const [k, v] of [['now', now], ['min', 220], ['max', max]]) grip.setAttribute('aria-value' + k, v); return now;
+// ---- width of the side panels: drag the bar beside one, arrow keys, double click for the default --
+const SIDE = { topics: { w: 280, min: 220, sign: 1 }, settings: { w: 290, min: 280, sign: -1 } }, WIDEST = 640, STAGE_MIN = 400;
+// The main view keeps STAGE_MIN. cfg remembers the width that was asked for, also while a small window squeezes it.
+// first: the panel being changed. It stops at the room that is left, and the other one keeps its width.
+function setSides(first) {
+  const main = document.querySelector('main'), room = main.clientWidth - 16 - 24 - STAGE_MIN, w = {}; // padding, two bars
+  for (const k in SIDE) w[k] = Math.max(SIDE[k].min, Math.min(WIDEST, cfg[k] || SIDE[k].w));
+  const over = w.topics + w.settings - room, spare = k => w[k] - SIDE[k].min;
+  if (over > 0) {
+    if (first) { const cut = Math.min(over, spare(first)), other = first === 'topics' ? 'settings' : 'topics'; w[first] -= cut; w[other] -= Math.min(over - cut, spare(other)); }
+    else { const all = spare('topics') + spare('settings') || 1, part = Math.min(1, over / all); for (const k in SIDE) w[k] -= spare(k) * part; }
+  }
+  for (const k in SIDE) {
+    const now = Math.round(w[k]); main.style.setProperty('--' + k, now + 'px'); if (k === first) cfg[k] = now;
+    const g = document.querySelector(`.grip[data-for=${k}]`); for (const [a, v] of [['now', now], ['min', SIDE[k].min], ['max', WIDEST]]) g.setAttribute('aria-value' + a, v);
+  }
 }
-const keepTopicsWidth = w => { cfg.topics = setTopicsWidth(w); save(); };
-grip.onpointerdown = e => { if (e.button) return; e.preventDefault(); grip.focus({ preventScroll: true }); grip.setPointerCapture(e.pointerId); grip.classList.add('on'); const off = e.clientX - $('topics').offsetWidth; grip.onpointermove = q => { cfg.topics = setTopicsWidth(q.clientX - off); }; };
-grip.onlostpointercapture = () => { grip.onpointermove = null; grip.classList.remove('on'); save(); };
-grip.ondblclick = () => keepTopicsWidth(TOPICS_W);
-grip.onkeydown = e => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); keepTopicsWidth($('topics').offsetWidth + d); } };
-addEventListener('resize', () => setTopicsWidth(cfg.topics)); setTopicsWidth(cfg.topics);
+document.querySelectorAll('.grip').forEach(g => {
+  const k = g.dataset.for, { w, sign } = SIDE[k], set = v => { cfg[k] = v; setSides(k); };
+  g.onpointerdown = e => {
+    if (e.button) return; e.preventDefault(); g.focus({ preventScroll: true }); g.setPointerCapture(e.pointerId); g.classList.add('on');
+    for (const q in SIDE) cfg[q] = $(q).offsetWidth; // start from what is on the screen
+    const x = e.clientX, from = cfg[k]; g.onpointermove = q => set(from + sign * (q.clientX - x));
+  };
+  g.onlostpointercapture = () => { g.onpointermove = null; g.classList.remove('on'); save(); };
+  g.ondblclick = () => { set(w); save(); };
+  g.onkeydown = e => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); set($(k).offsetWidth + sign * d); save(); } };
+});
+addEventListener('resize', () => setSides()); setSides();
 
 // ---- driving by hand --------------------------------------------------
 const held = new Set(), KEY = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', ArrowUp: 'w', ArrowLeft: 'a', ArrowDown: 's', ArrowRight: 'd' };

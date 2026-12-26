@@ -32,7 +32,7 @@ colcon build --symlink-install && source install/setup.bash
 ros2 launch f1tenth_sym sim.launch.py map:=ifac_roboracer num_agents:=2
 ```
 
-브라우저에서 `http://localhost:8080`을 연다. 화면은 비어 있고, 왼쪽에서 토픽을 체크하면 하나씩 나타난다. 토픽 목록의 오른쪽 경계를 끌면 너비가 바뀌고, 두 번 누르면 기본값으로 돌아간다. 차는 **Start**를 누를 때까지 `/drive`를 무시하고 서 있는다. GUI 없이 바로 달리게 하려면 `autostart:=true`를 준다.
+브라우저에서 `http://localhost:8080`을 연다. 화면은 비어 있고, 왼쪽에서 토픽을 체크하면 하나씩 나타난다. 양쪽 패널 옆의 세로 막대를 끌면 패널 너비가 바뀌고, 두 번 누르면 기본값으로 돌아간다. 차는 **Start**를 누를 때까지 `/drive`를 무시하고 서 있는다. GUI 없이 바로 달리게 하려면 `autostart:=true`를 준다.
 
 첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `localization_topic`, `topics`, `autostart`, `cartographer_config`, `config`.
 

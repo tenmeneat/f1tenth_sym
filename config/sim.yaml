@@ -1,6 +1,6 @@
 f1tenth_sym:
   ros__parameters:
-    map: levine            # maps/ 안의 이름 또는 yaml 절대 경로
+    map: ifac_roboracer    # maps/ 안의 이름 또는 yaml 절대 경로
     num_agents: 1          # ego 포함 차량 수
 
     # gym: f1tenth_gym_ros와 같은 토픽. 정답 위치를 TF로 준다

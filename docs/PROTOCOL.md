@@ -22,8 +22,8 @@
 
 ### `map` (접속 시, 맵이 바뀔 때)
 ```json
-{"type":"map","name":"levine","available":["Spielberg","blank","levine","levine_obs"],
- "url":"/api/map.png?v=1","width":2048,"height":2048,"resolution":0.05,"origin":[-51.225,-51.225,0.0]}
+{"type":"map","name":"ifac_roboracer","available":["ifac_roboracer"],
+ "url":"/api/map.png?v=1","width":1321,"height":975,"resolution":0.025,"origin":[-17.9339,-8.42608,0.0]}
 ```
 `available`은 `load_map`으로 고를 수 있는 맵이다. 관전 모드에서는 `available`이 `[]`, `name`이 `null`이고, 차가 `/map`을 보내기 전에는 `map` 메시지 자체가 없다. `url`은 맵이 바뀔 때마다 달라진다.
 
@@ -144,7 +144,7 @@ y = scan.pose[1] + ranges_mm[i] / 1000 * Math.sin(a)
 | `{"type":"add_obstacle","x":0,"y":0,"yaw":0,"size":[0.3,0.3,0.3]}` | 장애물 추가. 크기는 0.05~5 m. 벽이나 차 위면 에러 |
 | `{"type":"remove_obstacle","id":1}` / `clear_obstacles` | 장애물 하나 / 전부 삭제 |
 | `{"type":"pause","paused":true}` | 일시정지/재개 |
-| `{"type":"load_map","name":"Spielberg"}` | 맵 교체. 모든 차와 기록이 초기화된다. 1~2초 걸릴 수 있다 |
+| `{"type":"load_map","name":"ifac_roboracer"}` | 맵 교체. 모든 차와 기록이 초기화된다. 1~2초 걸릴 수 있다 |
 | `{"type":"teleop","speed":2.0,"steer":0.2}` | 직접 조종. `steer`는 rad, +가 좌회전. `car`를 넣으면 다른 차도 조종 |
 | `{"type":"start_line","x":0,"y":0,"yaw":0}` | 출발선 변경 |
 | `{"type":"clear_laps"}` | 랩과 충돌 기록 삭제 |

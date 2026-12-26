@@ -20,23 +20,26 @@ window.View3D = class {
   }
   rgba(css) { const m = css[0] === '#' ? [1, 3, 5].map(i => parseInt(css.slice(i, i + 2), 16)) : css.match(/[\d.]+/g).map(Number), c = new this.T.Color().setRGB(m[0] / 255, m[1] / 255, m[2] / 255, this.T.SRGBColorSpace); return [c.r, c.g, c.b, m[3] === undefined ? 1 : m[3]]; }
 
-  // Walls are the black cells, merged into as few boxes as possible and raised 0.4 m for display.
-  setMap(grid, info, colors) {
-    const T = this.T; if (this.map) { this.s.remove(this.map); this.map.traverse(o => { if (o.material) { o.material.map?.dispose(); o.material.dispose(); } if (o.geometry && o.geometry !== this.unit) o.geometry.dispose(); }); this.map = null; }
+  // The walls are ribbed ducts lying on the floor, see ducts.js.
+  setMap(grid, info, colors, ground) {
+    const T = this.T; if (this.map) { this.s.remove(this.map); this.map.traverse(o => { if (o.material) { o.material.map?.dispose(); o.material.dispose(); } o.geometry?.dispose(); }); this.map = null; }
     if (!grid) return;
-    const { w, h, k, cv } = grid.levels[0], R = info.resolution, used = new Uint8Array(w * h), rects = [];
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = y * w + x; if (k[i] || used[i]) continue;
-      let a = 1; while (x + a < w && !k[i + a] && !used[i + a]) a++;
-      let b = 1; grow: while (y + b < h) { for (let q = 0; q < a; q++) { const j = i + b * w + q; if (k[j] || used[j]) break grow; } b++; }
-      for (let yy = 0; yy < b; yy++) used.fill(1, i + yy * w, i + yy * w + a);
-      rects.push([x, y, a, b]);
-    }
-    const m = this.map = new T.Group(), tex = new T.CanvasTexture(cv); tex.colorSpace = T.SRGBColorSpace; tex.anisotropy = 8;
+    const { w, h } = grid.levels[0], R = info.resolution, m = this.map = new T.Group(), tex = new T.CanvasTexture(ground); tex.colorSpace = T.SRGBColorSpace; tex.anisotropy = 8;
     const floor = new T.Mesh(new T.PlaneGeometry(w * R, h * R), new T.MeshBasicMaterial({ map: tex })); floor.position.set(w * R / 2, h * R / 2, -0.01); m.add(floor);
-    const walls = new T.InstancedMesh(this.unit, new T.MeshLambertMaterial({ color: new T.Color().setRGB(...this.rgba(colors.dim).slice(0, 3)) }), rects.length), M = new T.Matrix4();
-    rects.forEach(([x, y, a, b], i) => { M.makeScale(a * R, b * R, 0.4); M.setPosition((x + a / 2) * R, (h - y - b / 2) * R, 0.2); walls.setMatrixAt(i, M); });
-    walls.frustumCulled = false; m.add(walls); m.position.set(info.origin[0], info.origin[1], 0); m.rotation.z = info.origin[2]; this.s.add(m);
+    const color = new T.Color().setRGB(...this.rgba(colors.duct).slice(0, 3)), mat = new T.MeshPhongMaterial({ color, vertexColors: true, specular: 0x2c2e31, shininess: 18, side: T.DoubleSide });
+    const S = 16, pos = [], idx = [], shade = [];
+    for (const run of grid.ducts.runs) {
+      const n = run.length, base = pos.length / 3;
+      for (let i = -1; i <= n; i++) { // one more ring of size zero at each end closes the duct
+        const q = Math.max(0, Math.min(n - 1, i)), p = run[q], a = run[Math.max(0, q - 1)], b = run[Math.min(n - 1, q + 1)], d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        const nx = -(b[1] - a[1]) / d, ny = (b[0] - a[0]) / d, r = i === q ? p[2] * (q % 2 ? 0.93 : 1) : 0;
+        for (let j = 0; j < S; j++) { const t = 2 * Math.PI * j / S, c = r * Math.cos(t); pos.push(p[0] + nx * c, p[1] + ny * c, p[2] + r * Math.sin(t)); const g = q % 2 ? 0.45 : 1.15; shade.push(g, g, g); }
+      }
+      for (let i = 0; i <= n; i++) for (let j = 0; j < S; j++) { const a = base + i * S + j, b = base + i * S + (j + 1) % S; idx.push(a, a + S, b, b, a + S, b + S); }
+    }
+    const geo = new T.BufferGeometry(); geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); geo.setAttribute('color', new T.Float32BufferAttribute(shade, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+    const ducts = new T.Mesh(geo, mat); ducts.frustumCulled = false; m.add(ducts);
+    m.position.set(info.origin[0], info.origin[1], 0); m.rotation.z = info.origin[2]; this.s.add(m);
   }
   carMesh(v, color, ink) {
     const T = this.T, g = new T.Group(), L = v.length, B = v.width, wb = v.wheelbase, c = v.center_offset, col = new T.Color().setRGB(...this.rgba(color).slice(0, 3)), dark = new T.Color().setRGB(0.02, 0.02, 0.025);

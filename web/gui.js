@@ -5,13 +5,13 @@ const fix = (v, n) => v === null || v === undefined ? '–' : v.toFixed(n);
 const deg = v => v === null || v === undefined ? '–' : `${Math.round(v * 180 / Math.PI)}°`;
 
 // ---- saved settings ---------------------------------------------------
-const cfg = { dot: 2, trail: 20, tele: 2, headup: false, colors: {}, size: [0.3, 0.3, 0.3], lang: 'en' };
+const cfg = { dot: 2, trail: 20, tele: 2, headup: false, colors: {}, size: [0.3, 0.3, 0.3], topics: 280, settings: 290, lang: 'en' };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('f1tenth_sym'))); } catch { /* first visit */ }
 const save = () => { try { localStorage.setItem('f1tenth_sym', JSON.stringify(cfg)); } catch { /* private mode */ } };
 
 // ---- language: English in the code and in index.html, Korean from this table ----
 const KO = {
-  'Topics': '토픽', 'Search all topics': '전체 토픽 검색', 'Clear all': '모두 끄기', 'Follow car': '차 따라가기', 'Fit map': '전체 보기', 'Set initial pose': '초기 위치 잡기', 'Zoom in': '확대', 'Zoom out': '축소',
+  'Topics': '토픽', 'Search all topics': '전체 토픽 검색', 'Clear all': '모두 끄기', 'Resize the topic list': '토픽 목록 너비 조절', 'Resize the control panel': '조작 패널 너비 조절', 'Follow car': '차 따라가기', 'Fit map': '전체 보기', 'Set initial pose': '초기 위치 잡기', 'Zoom in': '확대', 'Zoom out': '축소',
   'Launch command': '실행 명령', 'Full stack running': '풀스택 실행', 'Break localization': '위치 추정 깨뜨리기', 'Preview, example algorithm': '미리보기, 예제 알고리즘', 'Connecting': '연결 중', 'Main view': '메인 화면', '2D map with the cars': '2D 지도와 차량', '3D map with the cars': '3D 지도와 차량', 'View': '보기', 'Zoom': '확대와 축소', 'Topic values': '토픽 값',
   'Steering': '조향', 'Current lap': '현재 랩', 'Last lap': '최근 랩', 'Best lap': '최고 랩', 'Speed over the last 20 seconds': '최근 20초 속도 그래프', 'Controls': '조작과 설정',
   'Start': '출발', 'Pause': '일시정지', 'Resume': '다시 시작', 'Reset': '초기화', 'Setup': '주행 설정', 'Map': '맵', 'Opponent car': '상대 차', 'Place on map': '맵에 놓기', 'My car': '내 차', 'Opponent': '상대 차',
@@ -166,7 +166,7 @@ function drawTopics() {
     d.addEventListener('toggle', () => { if (!find) d.open ? open.add(name) : open.delete(name); });
     for (const [t, note] of l) {
       const cut = t.topic.lastIndexOf('/') + 1, id = 't' + t.topic.replace(/\W/g, '_'), b = el('input', { type: 'checkbox', id }); b.topicsOf = [t]; b.onchange = () => check([t], b.checked);
-      const row = el('div', { className: 'topic', title: `${t.topic}\n${t.msg_type}` + (t.nodes ? `\n${T('Published by')} ${t.nodes.join(', ')}` : '') }, b, el('label', { htmlFor: id }, el('span', {}, el('i', { textContent: t.topic.slice(0, cut) }), t.topic.slice(cut)), el('small', { textContent: T(note) })));
+      const row = el('div', { className: 'topic', title: `${t.topic}\n${t.msg_type}` + (t.nodes ? `\n${T('Published by')} ${t.nodes.join(', ')}` : '') }, b, el('label', { htmlFor: id }, el('span', {}, el('i', { textContent: t.topic.slice(0, cut) }), el('wbr'), t.topic.slice(cut)), el('small', { textContent: T(note) })));
       if (tinted(t)) { const q = el('input', { type: 'color', value: colorOf(t.topic), ariaLabel: T('Colour of {0}', t.topic) }); q.oninput = () => { cfg.colors[t.topic] = q.value; save(); dirty = true; }; row.append(q); }
       const err = (overlays[t.topic] || {}).error; if (err && on(t.topic)) row.append(el('small', { className: 'err', textContent: err }));
       kids.append(row);
@@ -262,15 +262,15 @@ function drawLaps() {
 // Otherwise, ending on unknown ground (SLAM has not been there yet) proves nothing and is left out.
 // Beams count by the length of wall they cover, or a car touching a wall would see little else than that wall.
 const OFF_M = 0.5, OFF_RAD = 0.35, MATCH = 0.6; let match = null, lidarAt = null, mapAt = 0;
-function nearWalls(k, w, h, n) { // every cell within n cells of a wall
+function nearCells(k, w, h, n, kind) { // every cell within n cells of a wall (0) or of floor (2)
   const a = new Uint8Array(w * h), b = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) { let to = -1; for (let x = 0; x < w; x++) if (!k[y * w + x]) { for (let i = Math.max(to + 1, x - n); i <= Math.min(w - 1, x + n); i++) a[y * w + i] = 1; to = Math.min(w - 1, x + n); } }
+  for (let y = 0; y < h; y++) { let to = -1; for (let x = 0; x < w; x++) if (k[y * w + x] === kind) { for (let i = Math.max(to + 1, x - n); i <= Math.min(w - 1, x + n); i++) a[y * w + i] = 1; to = Math.min(w - 1, x + n); } }
   for (let x = 0; x < w; x++) { let to = -1; for (let y = 0; y < h; y++) if (a[y * w + x]) { for (let i = Math.max(to + 1, y - n); i <= Math.min(h - 1, y + n); i++) b[i * w + x] = 1; to = Math.min(h - 1, y + n); } }
   return b;
 }
 const FAR = 3;
 function fitOf(s, g, R, [ox, oy, oa], finished) {
-  const { k, w, h } = g, near = g.near || (g.near = nearWalls(k, w, h, Math.max(1, Math.ceil(0.2 / R)))), c = Math.cos(oa), d = Math.sin(oa);
+  const { k, w, h } = g, near = g.near || (g.near = nearCells(k, w, h, Math.max(1, Math.ceil(0.2 / R)), 0)), c = Math.cos(oa), d = Math.sin(oa);
   const cell = (x, y) => { const u = Math.floor((c * (x - ox) + d * (y - oy)) / R), v = h - 1 - Math.floor((-d * (x - ox) + c * (y - oy)) / R); return u >= 0 && v >= 0 && u < w && v < h ? v * w + u : -1; };
   const [x, y, yaw] = s.pose; let lost = finished, all = 0, fits = 0, n0 = 0;
   for (const p of [0, 1, -1]) for (const q of [0, 1, -1]) { const i = cell(x + p * R, y + q * R); if (i >= 0 && k[i] === 2) lost = false; }
@@ -319,6 +319,36 @@ slider('tele', ' m/s'); slider('trail', ' s'); slider('dot', ' px');
 document.querySelectorAll('#lang button').forEach(b => { b.onclick = () => { setTool(null); sayEnd = 0; setLang(b.dataset.lang); save(); drawTopics(); drawValues(); drawObstacles(); drawPlace(); drawLaps(); drawCars(); if (state) { runButton(); drawHud(); } dirty = true; }; });
 $('headup').checked = cfg.headup; $('headup').onchange = e => { cfg.headup = e.target.checked; save(); dirty = true; };
 
+// ---- width of the side panels: drag the bar beside one, arrow keys, double click for the default --
+const SIDE = { topics: { w: 280, min: 220, sign: 1 }, settings: { w: 290, min: 280, sign: -1 } }, WIDEST = 640, STAGE_MIN = 400;
+// The main view keeps STAGE_MIN. cfg remembers the width that was asked for, also while a small window squeezes it.
+// first: the panel being changed. It stops at the room that is left, and the other one keeps its width.
+function setSides(first) {
+  const main = document.querySelector('main'), room = main.clientWidth - 16 - 24 - STAGE_MIN, w = {}; // padding, two bars
+  for (const k in SIDE) w[k] = Math.max(SIDE[k].min, Math.min(WIDEST, cfg[k] || SIDE[k].w));
+  const over = w.topics + w.settings - room, spare = k => w[k] - SIDE[k].min;
+  if (over > 0) {
+    if (first) { const cut = Math.min(over, spare(first)), other = first === 'topics' ? 'settings' : 'topics'; w[first] -= cut; w[other] -= Math.min(over - cut, spare(other)); }
+    else { const all = spare('topics') + spare('settings') || 1, part = Math.min(1, over / all); for (const k in SIDE) w[k] -= spare(k) * part; }
+  }
+  for (const k in SIDE) {
+    const now = Math.round(w[k]); main.style.setProperty('--' + k, now + 'px'); if (k === first) cfg[k] = now;
+    const g = document.querySelector(`.grip[data-for=${k}]`); for (const [a, v] of [['now', now], ['min', SIDE[k].min], ['max', WIDEST]]) g.setAttribute('aria-value' + a, v);
+  }
+}
+document.querySelectorAll('.grip').forEach(g => {
+  const k = g.dataset.for, { w, sign } = SIDE[k], set = v => { cfg[k] = v; setSides(k); };
+  g.onpointerdown = e => {
+    if (e.button) return; e.preventDefault(); g.focus({ preventScroll: true }); g.setPointerCapture(e.pointerId); g.classList.add('on');
+    for (const q in SIDE) cfg[q] = $(q).offsetWidth; // start from what is on the screen
+    const x = e.clientX, from = cfg[k]; g.onpointermove = q => set(from + sign * (q.clientX - x));
+  };
+  g.onlostpointercapture = () => { g.onpointermove = null; g.classList.remove('on'); save(); };
+  g.ondblclick = () => { set(w); save(); };
+  g.onkeydown = e => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); set($(k).offsetWidth + sign * d); save(); } };
+});
+addEventListener('resize', () => setSides()); setSides();
+
 // ---- driving by hand --------------------------------------------------
 const held = new Set(), KEY = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', ArrowUp: 'w', ArrowLeft: 'a', ArrowDown: 's', ArrowRight: 'd' };
 let teleTimer = null;
@@ -366,13 +396,14 @@ function drawHud() {
 // ---- colours ----------------------------------------------------------
 const probe = document.body.appendChild(el('i', { hidden: true })), C = {};
 function readColors() {
-  for (const k of ['floor', 'unknown', 'wall', 'ego', 'opp', 'ink', 'dim', 'line', 'bad', 'panel', 'block']) { probe.style.color = `var(--${k})`; C[k] = getComputedStyle(probe).color; }
-  C.rgb = ['wall', 'unknown', 'floor'].map(k => C[k].match(/[\d.]+/g).map(Number)); paintMap(); dirty = true;
+  for (const k of ['floor', 'unknown', 'duct', 'ego', 'opp', 'ink', 'dim', 'line', 'bad', 'panel', 'block']) { probe.style.color = `var(--${k})`; C[k] = getComputedStyle(probe).color; }
+  C.rgb = ['duct', 'unknown', 'floor'].map(k => C[k].match(/[\d.]+/g).map(Number)); paintMap(); dirty = true;
 }
 new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
 
 // ---- map image: recoloured, with half sizes that keep thin walls visible --
+// Only the edge of a wall is painted as wall. The ducts lie on it, and the solid ground behind them looks unknown.
 function loadMap(m, again) {
   const img = new Image(); img.crossOrigin = 'anonymous';
   img.onload = () => {
@@ -388,19 +419,40 @@ function loadMap(m, again) {
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = 2 * y * a.w + 2 * x; b[y * W + x] = Math.min(a.k[i], a.k[i + 1], a.k[i + a.w], a.k[i + a.w + 1]); }
       grid.levels.push({ w: W, h: H, k: b });
     }
+    grid.levels.forEach((a, l) => { a.edge = nearCells(a.k, a.w, a.h, Math.max(2, Math.ceil(0.1 / m.resolution / 2 ** l)), 2); });
+    grid.ducts = ductPaths(window.traceDucts(grid.levels[0], m.resolution));
     paintMap(); if (sayEnd !== Infinity) sayEnd = 0; if (!follow && !again) fit(); dirty = true;
   };
   img.src = m.url;
+}
+// The ducts seen from above, in metres from the lower left corner of the map.
+function ductPaths(runs) {
+  const body = new Path2D(), ribs = new Path2D(), shine = new Path2D();
+  for (const run of runs) {
+    const n = run.length, side = run.map((p, i) => { const a = run[Math.max(0, i - 1)], b = run[Math.min(n - 1, i + 1)], d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [-(b[1] - a[1]) / d * p[2], (b[0] - a[0]) / d * p[2]]; });
+    const at = (i, k) => [run[i][0] + side[i][0] * k, run[i][1] + side[i][1] * k];
+    for (let i = 0; i < n; i++) {
+      const [x, y, r] = run[i]; body.moveTo(x + r, y); body.arc(x, y, r, 0, 7); // 4 cm apart, so the circles merge into a tube
+      if (i % 2) { ribs.moveTo(...at(i, 0.96)); ribs.lineTo(...at(i, -0.96)); }
+      i ? shine.lineTo(run[i][0], run[i][1]) : shine.moveTo(run[i][0], run[i][1]);
+    }
+  }
+  return { runs, body, ribs, shine };
 }
 function paintMap() {
   if (!grid) return;
   for (const l of grid.levels) {
     l.cv = Object.assign(document.createElement('canvas'), { width: l.w, height: l.h });
     const cx = l.cv.getContext('2d'), im = cx.createImageData(l.w, l.h), u = new Uint32Array(im.data.buffer), pal = C.rgb.map(([r, g, b]) => (255 << 24 | b << 16 | g << 8 | r) >>> 0);
-    for (let i = 0; i < u.length; i++) u[i] = pal[l.k[i]];
+    for (let i = 0; i < u.length; i++) u[i] = pal[l.k[i] || (l.edge[i] ? 0 : 1)];
     cx.putImageData(im, 0, 0);
   }
-  if (v3) v3.setMap(grid, mapInfo, C);
+  if (!v3) return;
+  // In 3D a duct touches the ground at its middle, so the floor goes on under it.
+  const a = grid.levels[0], R = mapInfo.resolution, by = nearCells(a.k, a.w, a.h, Math.ceil(0.17 / R), 2), rim = nearCells(a.k, a.w, a.h, Math.ceil(0.15 / R), 0);
+  const cx = Object.assign(document.createElement('canvas'), { width: a.w, height: a.h }).getContext('2d'), im = cx.createImageData(a.w, a.h), u = new Uint32Array(im.data.buffer), [, unknown, floor] = C.rgb.map(([r, g, b]) => (255 << 24 | b << 16 | g << 8 | r) >>> 0);
+  for (let i = 0; i < u.length; i++) u[i] = a.k[i] === 2 || by[i] && rim[i] ? floor : unknown;
+  cx.putImageData(im, 0, 0); v3.setMap(grid, mapInfo, C, cx.canvas);
 }
 
 // ---- camera -----------------------------------------------------------
@@ -421,7 +473,7 @@ function fit() {
 function zoom(k, px = W / 2, py = H / 2) { if (view === '3d') { v3.zoom(k); dirty = true; return; } const a = toWorld(px, py); cam.s = Math.max(2, Math.min(400, cam.s * k)); if (!follow) { const b = toWorld(px, py); cam.x += a[0] - b[0]; cam.y += a[1] - b[1]; } dirty = true; }
 $('follow').onclick = () => setFollow(!follow); $('fit').onclick = fit; $('zin').onclick = () => zoom(1.4); $('zout').onclick = () => zoom(1 / 1.4);
 function setView(name) {
-  if (name === '3d' && !v3) { try { v3 = new window.View3D(c3); if (grid) v3.setMap(grid, mapInfo, C); if (!follow) { view = name; fit(); } } catch { say(T('3D does not work in this browser.'), true); return; } }
+  if (name === '3d' && !v3) { try { v3 = new window.View3D(c3); if (grid) paintMap(); if (!follow) { view = name; fit(); } } catch { say(T('3D does not work in this browser.'), true); return; } }
   view = name; cv.hidden = name === '3d'; c3.hidden = name !== '3d'; $('to2d').setAttribute('aria-pressed', name === '2d'); $('to3d').setAttribute('aria-pressed', name === '3d'); resize();
 }
 $('to2d').onclick = () => setView('2d'); $('to3d').onclick = () => setView('3d');
@@ -559,6 +611,11 @@ const DRAW = {
   map(p, s) {
     if (!grid.levels[0].cv) return; const px = mapInfo.resolution * s, l = grid.levels[Math.max(0, Math.min(3, Math.ceil(Math.log2(1 / px))))], k = grid.w / l.w * mapInfo.resolution;
     at(mapInfo.origin, () => { g.scale(k, -k); g.imageSmoothingEnabled = px < 2; g.drawImage(l.cv, 0, -l.h); });
+    at(mapInfo.origin, () => {
+      const d = grid.ducts; g.lineCap = g.lineJoin = 'round'; g.fillStyle = g.strokeStyle = C.duct; g.fill(d.body);
+      g.strokeStyle = '#fff'; for (const [w, a] of [[0.2, 0.06], [0.12, 0.08], [0.05, 0.12]]) { g.globalAlpha = a; g.lineWidth = w; g.stroke(d.shine); }
+      if (s > 45) { g.strokeStyle = '#000'; g.lineCap = 'butt'; g.globalAlpha = 0.35; g.lineWidth = 0.014; g.stroke(d.ribs); } g.globalAlpha = 1;
+    });
   },
   line(p) { if (p.pts.length < 2) return; g.lineCap = p.flat ? 'butt' : 'round'; g.globalAlpha = p.a ?? 1; trace2(p.pts, p.close); g.strokeStyle = p.color; g.lineWidth = p.m ? Math.max(p.m, 1.5 / cam.s) : p.w / cam.s; g.stroke(); g.globalAlpha = 1; },
   area(p) { g.globalAlpha = p.a ?? 1; trace2(p.pts, true); g.fillStyle = p.color; g.fill(); g.globalAlpha = 1; },

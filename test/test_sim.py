@@ -2,6 +2,7 @@
 import json
 import math
 
+from PIL import Image
 import pytest
 
 rclpy = pytest.importorskip('rclpy')
@@ -32,7 +33,7 @@ def make(monkeypatch):
     monkeypatch.setattr(sim_node, 'DISCOVERY_S', 0.0)
 
     def build(**params):
-        rclpy.init(args=['--ros-args', '-p', 'map:=levine'] + [
+        rclpy.init(args=['--ros-args', '-p', 'map:=ifac_roboracer'] + [
             a for k, v in params.items() for a in ('-p', f'{k}:={v}')])
         monkeypatch.setattr(web_node, 'get_package_share_directory', lambda _: '.')
         node = SimNode()
@@ -89,8 +90,11 @@ def test_car_mode_never_tells_the_position(make):
     assert s['scan']['pose'][0] - s['cars'][0]['pose'][0] == pytest.approx(0.1036, abs=1e-3)
 
 
-def test_wheel_odometry_drifts_in_corners(make):
-    node = make(topics='car', map='blank')
+def test_wheel_odometry_drifts_in_corners(make, tmp_path):
+    Image.new('L', (800, 800), 255).save(tmp_path / 'open.png')
+    (tmp_path / 'open.yaml').write_text(
+        'image: open.png\nresolution: 0.05\norigin: [-20, -20, 0]\n')
+    node = make(topics='car', map=tmp_path / 'open.yaml')
     node.sim.set_command(0, 6.0, 0.15)
     run(node, 4.0)
     x, y, yaw = node.sim.starts[0]

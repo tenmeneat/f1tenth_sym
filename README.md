@@ -29,10 +29,10 @@ colcon build --symlink-install && source install/setup.bash
 ## 실행
 
 ```bash
-ros2 launch f1tenth_sym sim.launch.py map:=levine num_agents:=2
+ros2 launch f1tenth_sym sim.launch.py map:=ifac_roboracer num_agents:=2
 ```
 
-브라우저에서 `http://localhost:8080`을 연다. 화면은 비어 있고, 왼쪽에서 토픽을 체크하면 하나씩 나타난다. 차는 **Start**를 누를 때까지 `/drive`를 무시하고 서 있는다. GUI 없이 바로 달리게 하려면 `autostart:=true`를 준다.
+브라우저에서 `http://localhost:8080`을 연다. 화면은 비어 있고, 왼쪽에서 토픽을 체크하면 하나씩 나타난다. 양쪽 패널 옆의 세로 막대를 끌면 패널 너비가 바뀌고, 두 번 누르면 기본값으로 돌아간다. 차는 **Start**를 누를 때까지 `/drive`를 무시하고 서 있는다. GUI 없이 바로 달리게 하려면 `autostart:=true`를 준다.
 
 첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `localization_topic`, `topics`, `autostart`, `cartographer_config`, `config`.
 
@@ -117,7 +117,9 @@ Cartographer에서 `published_frame = "odom"`, `provide_odom_frame = false`로 �
 
 ## 맵 추가
 
-ROS map_server 형식의 yaml과 이미지를 `maps/`에 넣고 다시 빌드한다. 다른 폴더의 맵은 `map:=/절대/경로/map.yaml`로 바로 열 수 있다. 시작 위치를 정하려면 yaml에 `start_pose: [x, y, yaw]`를 추가한다. 없으면 (0, 0)에서 가장 가까운 빈 곳에서 시작한다.
+기본 맵은 `ifac_roboracer` 하나다. ROS map_server 형식의 yaml과 이미지를 `maps/`에 넣고 다시 빌드한다. 다른 폴더의 맵은 `map:=/절대/경로/map.yaml`로 바로 열 수 있다. 시작 위치를 정하려면 yaml에 `start_pose: [x, y, yaw]`를 추가한다. 없으면 (0, 0)에서 가장 가까운 빈 곳에서 시작한다.
+
+GUI는 벽의 가장자리를 짙은 회색 덕트로 그린다. 덕트에서 트랙 쪽 면이 맵의 벽 경계와 같다. 화면에만 쓰는 모양이고, LiDAR와 충돌은 맵의 벽 칸으로 계산한다.
 
 ## GUI 고치기
 
@@ -153,4 +155,4 @@ python3 -m pytest test
 
 ## 라이선스
 
-`f1tenth_sym/engine/dynamics.py`, `lidar.py`는 f1tenth_gym(MIT, [LICENSE.f1tenth_gym](LICENSE.f1tenth_gym))에서, `maps/`는 f1tenth_gym_ros(MIT, [LICENSE.f1tenth_gym_ros](LICENSE.f1tenth_gym_ros))에서 가져왔다. `web/three.min.js`는 [three.js](https://threejs.org)(MIT, 파일 첫머리에 표시)다.
+`f1tenth_sym/engine/dynamics.py`, `lidar.py`는 f1tenth_gym(MIT, [LICENSE.f1tenth_gym](LICENSE.f1tenth_gym))에서 가져왔다. `web/three.min.js`는 [three.js](https://threejs.org)(MIT, 파일 첫머리에 표시)다.

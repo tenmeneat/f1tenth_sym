@@ -90,7 +90,8 @@ class SimNode(WebNode):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.get_logger().info('Loading the map and compiling the simulator '
                                '(the first start takes longer)...')
-        self.sim = Simulator(self.read_map(param('map', 'levine')), num_agents, vehicle, lidar)
+        self.sim = Simulator(self.read_map(param('map', 'ifac_roboracer')), num_agents,
+                             vehicle, lidar)
         self.sim.step()  # compile everything before the clock starts
         # Fake scans must never reach a real car, so give discovery time to find one.
         while time.monotonic() - started < DISCOVERY_S:

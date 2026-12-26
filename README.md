@@ -12,31 +12,126 @@ ROS 2 Humble용 F1TENTH 시뮬레이터. 이 레포 하나로 동작하며 `f1te
 알고리즘 노드 ⇄ ROS 2 토픽 ⇄ f1tenth_sym (시뮬레이터 + 웹 서버) ⇄ WebSocket ⇄ 브라우저 GUI
 ```
 
-## 설치
+## 다운로드와 설치
+
+준비물은 Ubuntu 22.04와 ROS 2 Humble이다. 처음 한 번만 아래를 순서대로 실행한다.
+
+1. 빌드 도구를 설치한다.
+
+```bash
+sudo apt update && sudo apt install -y git python3-colcon-common-extensions python3-rosdep
+```
+
+2. 레포를 받는다. 이미 쓰는 워크스페이스가 있으면 그 안의 `src/`에 받아도 된다.
 
 ```bash
 mkdir -p ~/sim_ws/src && cd ~/sim_ws/src && git clone https://github.com/tenmeneat/f1tenth_sym.git
 ```
 
+3. 필요한 패키지를 설치한다. `rosdep`을 처음 쓰는 PC라면 `sudo rosdep init`을 먼저 한 번 실행한다.
+
 ```bash
-cd ~/sim_ws && rosdep install -i --from-paths src --rosdistro humble -y
+source /opt/ros/humble/setup.bash && rosdep update && cd ~/sim_ws && rosdep install -i --from-paths src --rosdistro humble -y
+```
+
+4. 빌드한다.
+
+```bash
+cd ~/sim_ws && colcon build --symlink-install
+```
+
+### 최신 버전으로 업데이트
+
+```bash
+cd ~/sim_ws/src/f1tenth_sym && git pull && cd ~/sim_ws && colcon build --symlink-install
+```
+
+예전 맵이 목록에 남아 있으면 이 패키지의 빌드 결과만 지우고 다시 빌드한다.
+
+```bash
+cd ~/sim_ws && rm -rf build/f1tenth_sym install/f1tenth_sym && colcon build --symlink-install
+```
+
+## 사용법
+
+### 1. 시뮬레이터 켜기
+
+**새 터미널을 열 때마다** 환경을 먼저 불러온다.
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/sim_ws/install/setup.bash
 ```
 
 ```bash
-colcon build --symlink-install && source install/setup.bash
+ros2 launch f1tenth_sym sim.launch.py
 ```
 
-## 실행
+터미널에 `GUI: http://localhost:8080`이 나오면 브라우저에서 그 주소를 연다. 첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 끌 때는 터미널에서 `Ctrl+C`를 누른다.
+
+### 2. 화면에서 보기
+
+처음에는 빈 화면이다. 왼쪽에서 볼 토픽을 체크한다. 보통 `/map`, `/scan`, `/ego_racecar/odom`부터 켠다.
+
+| 하고 싶은 것 | 방법 |
+|---|---|
+| 출발, 일시정지 | **Start** / **Pause** 버튼, 또는 스페이스바 |
+| 처음 자리로 | **Reset**. 다시 **Start**를 눌러야 출발한다 |
+| 직접 운전 | `W` `A` `S` `D` 또는 방향키. **Start** 전에도 된다 |
+| 차 옮기기 | **Place on map**의 **My car**를 누르고, 맵에서 놓을 곳을 눌러 앞쪽으로 끈다 |
+| 상대 차, 장애물 | 오른쪽 **Opponent car**, **Obstacles** |
+| 시점 바꾸기 | **2D** / **3D**, 휠로 확대, 끌어서 이동. 3D에서는 끌면 회전, 오른쪽 버튼으로 끌면 이동 |
+| 패널 너비 | 패널 옆 세로 막대를 끈다. 두 번 누르면 기본값 (창 너비 1080px 이상) |
+| 한국어로 보기 | 오른쪽 아래 **Display**의 **Language** |
+
+### 3. 내 알고리즘 연결하기
+
+시뮬레이터를 켠 채로 다른 터미널에서 평소처럼 알고리즘 노드를 실행하고, GUI에서 **Start**를 누른다. 차는 **Start** 전까지 `/drive`를 무시한다.
+
+| 알고리즘이 | 토픽 | 타입 |
+|---|---|---|
+| 받는 것 | `/scan` | `sensor_msgs/LaserScan` |
+| 받는 것 | `/ego_racecar/odom` | `nav_msgs/Odometry` |
+| 보내는 것 | `/drive` | `ackermann_msgs/AckermannDriveStamped` |
+
+알고리즘 없이 연결만 확인하려면 이 명령을 켜고 **Start**를 누른다. 차가 1 m/s로 직진한다.
 
 ```bash
-ros2 launch f1tenth_sym sim.launch.py map:=ifac_roboracer num_agents:=2
+ros2 topic pub -r 20 /drive ackermann_msgs/msg/AckermannDriveStamped "{drive: {speed: 1.0}}"
 ```
 
-브라우저에서 `http://localhost:8080`을 연다. 화면은 비어 있고, 왼쪽에서 토픽을 체크하면 하나씩 나타난다. 양쪽 패널 옆의 세로 막대를 끌면 패널 너비가 바뀌고, 두 번 누르면 기본값으로 돌아간다. 차는 **Start**를 누를 때까지 `/drive`를 무시하고 서 있는다. GUI 없이 바로 달리게 하려면 `autostart:=true`를 준다.
+**왼쪽 토픽 목록은 지금 ROS 2에서 실제로 발행 중인 토픽이다.** 정해 둔 목록이 아니라 1초마다 새로 확인한다.
 
-첫 실행은 코드 컴파일 때문에 10초 이상 걸릴 수 있다. 설정은 [config/sim.yaml](config/sim.yaml)에 있고, 자주 쓰는 것은 launch 인자로 덮어쓴다: `map`, `num_agents`, `host`, `port`, `web_dir`, `maps_dir`, `localization_topic`, `topics`, `autostart`, `cartographer_config`, `config`.
+- 알고리즘 노드가 토픽을 발행하면 목록에 생기고, 노드를 끄면 사라진다. 구독만 하는 토픽은 나오지 않는다
+- 토픽 위에 마우스를 올리면 메시지 타입과 발행한 노드가 나온다
+- `/tf`, `/clock` 같은 내부용이나 분류되지 않은 토픽은 목록에 바로 나오지 않는다. 위쪽 검색창에서 찾는다
+- `Path`, `Marker` 같은 타입은 맵 위에 그리고, 나머지는 값으로 보여준다. 직접 만든 메시지 타입은 GUI를 켜는 PC에도 빌드하고 `source`해야 값이 보인다
 
-`host`의 기본값은 이 PC에서만 접속되는 `127.0.0.1`이다. `0.0.0.0`으로 열면 인증이 없어서 같은 네트워크의 누구나 조작할 수 있다.
+### 4. 실행 옵션
+
+```bash
+ros2 launch f1tenth_sym sim.launch.py num_agents:=2 autostart:=true
+```
+
+| 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `map` | `ifac_roboracer` | `maps/` 안의 이름 또는 yaml의 절대 경로 |
+| `num_agents` | `1` | 내 차를 포함한 차량 수 |
+| `autostart` | `false` | `true`면 **Start** 없이 바로 `/drive`를 따른다 |
+| `topics` | `gym` | `car`면 실차와 같은 토픽만 나온다 ([아래](#위치-추정까지-시험하기-topicscar)) |
+| `port` | `8080` | 웹 화면의 포트 |
+| `host` | `127.0.0.1` | `0.0.0.0`이면 다른 PC에서도 `http://<이 PC의 IP>:8080`으로 열 수 있다. 인증이 없어서 같은 네트워크의 누구나 조작할 수 있다 |
+
+`web_dir`, `maps_dir`, `localization_topic`, `cartographer_config`, `config`도 있다. 전체 설정은 [config/sim.yaml](config/sim.yaml)에 있다.
+
+### 안 될 때
+
+| 증상 | 확인할 것 |
+|---|---|
+| `Package 'f1tenth_sym' not found` | 그 터미널에서 `source ~/sim_ws/install/setup.bash`를 했는지 |
+| 화면이 비어 있음 | 왼쪽에서 토픽을 체크했는지 |
+| 차가 안 움직임 | **Start**를 눌렀는지, `ros2 topic hz /drive`에 값이 나오는지 |
+| 내 노드의 토픽이 안 보임 | 검색창에서 찾아보고, 두 터미널의 `ROS_DOMAIN_ID`가 같은지 |
+| 켜자마자 `/scan` 때문에 종료됨 | 다른 시뮬레이터나 실차, rosbag이 `/scan`을 발행 중이다. 끄거나 `ROS_DOMAIN_ID`를 다르게 한다. 팀원끼리 같은 네트워크에서 각자 켤 때도 서로 다르게 둔다 |
 
 ## 관전 모드 (실차, rosbag)
 

@@ -242,12 +242,6 @@ GUI는 `web/`에 있고 빌드 과정이 없는 HTML, CSS, JS다. `web_dir:=<레
 - 스캔 한 장은 한 순간에 찍힌다. 실제 라이다는 도는 동안 차가 움직여서 고속에서 스캔이 휜다
 - 센서와 조향의 통신 지연은 없다
 
-## 테스트
-
-```bash
-python3 -m pytest test
-```
-
 ## 라이선스
 
 `f1tenth_sym/engine/dynamics.py`, `lidar.py`는 f1tenth_gym(MIT, [LICENSE.f1tenth_gym](LICENSE.f1tenth_gym))에서 가져왔다. `web/three.min.js`는 [three.js](https://threejs.org)(MIT, 파일 첫머리에 표시)다.
